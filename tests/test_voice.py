@@ -1,4 +1,4 @@
-from baymax.voice import VOICE_SYSTEM_PROMPT, clean_for_speech, parse_args
+from baymax.voice import VOICE_SYSTEM_PROMPT, clean_for_speech, is_exit_command, parse_args
 
 
 def test_clean_for_speech_strips_markdown_and_normalizes_whitespace():
@@ -31,3 +31,19 @@ def test_parse_args_defaults_and_overrides():
     assert custom_args.wake == "data/hey_bay_max.onnx"
     assert custom_args.threshold == 0.65
     assert custom_args.manual is True
+
+
+def test_is_exit_command_matches_explicit_exit_phrases():
+    assert is_exit_command("Stop your system.") is True
+    assert is_exit_command("I'm satisfied with my care.") is True
+    assert is_exit_command("Please shut down") is True
+    assert is_exit_command("Goodbye!") is True
+    assert is_exit_command("Bye Baymax.") is True
+
+
+def test_is_exit_command_avoids_health_false_positives():
+    assert is_exit_command("") is False
+    assert is_exit_command("I can't stop coughing.") is False
+    assert is_exit_command("I quit smoking last week.") is False
+    assert is_exit_command("I am not satisfied with my care.") is False
+    assert is_exit_command("I can't go to sleep.") is False

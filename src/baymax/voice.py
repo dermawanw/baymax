@@ -20,6 +20,32 @@ VOICE_SYSTEM_PROMPT = (
 )
 
 
+EXIT_PHRASES = (
+    "i am satisfied with my care",
+    "im satisfied with my care",
+    "stop your system",
+    "stop listening",
+    "shut down",
+    "shutdown",
+    "power off",
+    "exit baymax",
+    "quit baymax",
+    "goodbye baymax",
+    "bye baymax",
+)
+EXACT_EXIT_COMMANDS = frozenset({"exit", "quit", "stop", "goodbye", "bye"})
+EXIT_REPLY = "Shutting down now. Take care."
+
+
+def is_exit_command(text: str) -> bool:
+    normalized = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", "", text.lower())).strip()
+    if not normalized:
+        return False
+    if normalized in EXACT_EXIT_COMMANDS:
+        return True
+    return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in EXIT_PHRASES)
+
+
 def clean_for_speech(text: str) -> str:
     text = re.sub(r"[*_`#]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
@@ -88,6 +114,11 @@ def main(argv: list[str] | None = None) -> None:
                 continue
 
             print(f"Kamu   : {user_text}")
+            if is_exit_command(user_text):
+                print(f"Baymax : {EXIT_REPLY}\n")
+                tts.speak(EXIT_REPLY)
+                break
+
             t1 = time.perf_counter()
             try:
                 reply = run_turn(history, user_text, system_prompt=VOICE_SYSTEM_PROMPT)
