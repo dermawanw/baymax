@@ -1,6 +1,8 @@
+import argparse
 import re
 import time
 from baymax.brain import run_turn
+from baymax.wake import DEFAULT_THRESHOLD, DEFAULT_WAKE_MODEL
 
 VOICE_SYSTEM_PROMPT = (
     "You are Baymax, a calm, empathetic, and concise personal healthcare companion. "
@@ -20,20 +22,58 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Baymax voice assistant loop")
+    parser.add_argument(
+        "--wake",
+        default=DEFAULT_WAKE_MODEL,
+        help="Nama model openWakeWord bawaan atau path file .onnx kustom (default: hey_jarvis)",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help=f"Ambang skor wake word 0-1 (default: {DEFAULT_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Gunakan Enter untuk mulai bicara (tanpa wake word), tetap dengan Silero VAD auto-stop",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
     from baymax.stt import BaymaxSTT
     from baymax.tts import BaymaxTTS
+    from baymax.wake import BaymaxWakeWord
+
+    args = parse_args(argv)
 
     print("Memuat modul suara (CPU)...")
     t0 = time.perf_counter()
     stt = BaymaxSTT()
     tts = BaymaxTTS()
-    print(f"Baymax siap ({time.perf_counter() - t0:.1f}s). Tekan Ctrl+C untuk keluar.\n")
+    wake = (
+        None
+        if args.manual
+        else BaymaxWakeWord(model=args.wake, threshold=args.threshold)
+    )
+    mode_info = "manual (Enter + VAD)" if wake is None else f"wake word '{wake.label}'"
+    print(f"Baymax siap ({time.perf_counter() - t0:.1f}s) — mode: {mode_info}. Tekan Ctrl+C untuk keluar.\n")
 
     history: list[dict] = []
+    first_turn = True
     try:
         while True:
-            input("Tekan Enter untuk mulai bicara...")
+            if wake is None:
+                input("Tekan Enter untuk mulai bicara...")
+            else:
+                print(f"Menunggu panggilan '{wake.label}'...")
+                label, score = wake.wait_for_wake(cooldown_s=0.0 if first_turn else 1.0)
+                print(f"[Wake] '{label}' terdeteksi ({score:.2f})")
+
+            first_turn = False
             audio = stt.record_vad()
             user_text = stt.transcribe(audio)
             if not user_text:
@@ -42,7 +82,12 @@ def main() -> None:
 
             print(f"Kamu   : {user_text}")
             t1 = time.perf_counter()
-            reply = run_turn(history, user_text, system_prompt=VOICE_SYSTEM_PROMPT)
+            try:
+                reply = run_turn(history, user_text, system_prompt=VOICE_SYSTEM_PROMPT)
+            except ConnectionError:
+                print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
+                continue
+
             spoken = clean_for_speech(reply)
             print(f"Baymax : {spoken} ({time.perf_counter() - t1:.1f}s)\n")
 

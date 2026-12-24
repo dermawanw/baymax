@@ -1,4 +1,4 @@
-from baymax.voice import VOICE_SYSTEM_PROMPT, clean_for_speech
+from baymax.voice import VOICE_SYSTEM_PROMPT, clean_for_speech, parse_args
 
 
 def test_clean_for_speech_strips_markdown_and_normalizes_whitespace():
@@ -14,3 +14,15 @@ def test_voice_system_prompt_mentions_tools():
     assert "calculate_bmi" in VOICE_SYSTEM_PROMPT
     assert "log_health_note" in VOICE_SYSTEM_PROMPT
     assert "get_recent_health_logs" in VOICE_SYSTEM_PROMPT
+
+
+def test_parse_args_defaults_and_overrides():
+    default_args = parse_args([])
+    assert default_args.wake == "hey_jarvis"
+    assert default_args.threshold == 0.45
+    assert default_args.manual is False
+
+    custom_args = parse_args(["--wake", "data/hey_baymax.onnx", "--threshold", "0.65", "--manual"])
+    assert custom_args.wake == "data/hey_baymax.onnx"
+    assert custom_args.threshold == 0.65
+    assert custom_args.manual is True
