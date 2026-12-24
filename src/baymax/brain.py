@@ -20,8 +20,9 @@ def run_turn(
     *,
     think: bool = False,
     max_rounds: int = 5,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> str:
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history]
+    messages = [{"role": "system", "content": system_prompt}, *history]
     messages.append({"role": "user", "content": user_text})
 
     final_reply = ""

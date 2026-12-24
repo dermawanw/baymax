@@ -22,3 +22,12 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+voice = [
+    "faster-whisper>=1.2.1",
+    "pocket-tts>=4.0.1",
+    "sounddevice>=0.5.6",
+    "tokenizers<1.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "voice"]

@@ -78,3 +78,19 @@ def test_run_turn_handles_unknown_tool(monkeypatch):
     tool_msg = captured_messages[1][-1]
     assert tool_msg["role"] == "tool"
     assert "tidak ditemukan" in tool_msg["content"]
+
+
+def test_run_turn_uses_custom_system_prompt(monkeypatch):
+    captured = []
+
+    def fake_chat(**kwargs):
+        captured.append(list(kwargs["messages"]))
+        return _fake_response("Hello.")
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+
+    history: list[dict] = []
+    reply = brain.run_turn(history, "Hi", system_prompt="Custom voice prompt")
+
+    assert reply == "Hello."
+    assert captured[0][0] == {"role": "system", "content": "Custom voice prompt"}
