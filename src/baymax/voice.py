@@ -33,7 +33,8 @@ def main() -> None:
     history: list[dict] = []
     try:
         while True:
-            audio = stt.record_push_to_talk()
+            input("Tekan Enter untuk mulai bicara...")
+            audio = stt.record_vad()
             user_text = stt.transcribe(audio)
             if not user_text:
                 print("(Tidak ada ucapan terdeteksi)\n")

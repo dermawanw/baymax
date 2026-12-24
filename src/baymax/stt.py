@@ -1,9 +1,10 @@
+import queue
 import time
 import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
+from baymax.vad import FRAME_SAMPLES, SAMPLE_RATE, SileroVAD, SpeechEndpointDetector
 
-SAMPLE_RATE = 16000
 INITIAL_PROMPT = (
     "Hello Baymax. Log a health note, pain scale 1 to 10, "
     "calculate my BMI, weight in kilograms, height in centimeters."
@@ -13,6 +14,12 @@ INITIAL_PROMPT = (
 class BaymaxSTT:
     def __init__(self, model_size: str = "base.en") -> None:
         self.model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        self._vad: SileroVAD | None = None
+
+    def _get_vad(self) -> SileroVAD:
+        if self._vad is None:
+            self._vad = SileroVAD()
+        return self._vad
 
     def record_push_to_talk(self) -> np.ndarray:
         chunks: list[np.ndarray] = []
@@ -30,6 +37,63 @@ class BaymaxSTT:
             return np.array([], dtype=np.float32)
         return np.concatenate(chunks, axis=0).reshape(-1)
 
+    def record_vad(
+        self,
+        *,
+        threshold: float = 0.5,
+        min_silence_ms: int = 1200,
+        max_speech_ms: int = 15000,
+        start_timeout_ms: int = 8000,
+    ) -> np.ndarray:
+        vad = self._get_vad()
+        vad.reset()
+        detector = SpeechEndpointDetector(
+            threshold=threshold,
+            min_silence_ms=min_silence_ms,
+            max_speech_ms=max_speech_ms,
+            start_timeout_ms=start_timeout_ms,
+        )
+        audio_queue: queue.Queue[np.ndarray] = queue.Queue()
+
+        def callback(indata, frames, time_info, status) -> None:
+            audio_queue.put(indata[:, 0].copy())
+
+        print("Mendengarkan... (silakan bicara, otomatis berhenti saat hening)")
+        residual = np.array([], dtype=np.float32)
+
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=FRAME_SAMPLES,
+            callback=callback,
+        ):
+            while True:
+                chunk = audio_queue.get()
+                if residual.size:
+                    chunk = np.concatenate([residual, chunk])
+
+                offset = 0
+                status = "waiting"
+                while offset + FRAME_SAMPLES <= chunk.size:
+                    frame = chunk[offset : offset + FRAME_SAMPLES]
+                    offset += FRAME_SAMPLES
+                    prob = vad.probability(frame)
+                    status = detector.process(frame, prob)
+                    if status == "speech_start":
+                        print("Merekam ucapan...")
+                    elif status in {"done", "timeout"}:
+                        break
+
+                residual = chunk[offset:]
+                if status in {"done", "timeout"}:
+                    break
+
+        frames = detector.collect()
+        if not frames:
+            return np.array([], dtype=np.float32)
+        return np.concatenate(frames, axis=0)
+
     def transcribe(self, audio: np.ndarray) -> str:
         if audio.size == 0:
             return ""
@@ -43,7 +107,8 @@ class BaymaxSTT:
 
 if __name__ == "__main__":
     stt = BaymaxSTT()
-    audio = stt.record_push_to_talk()
+    input("Tekan Enter untuk mulai mendengarkan (Silero VAD)...")
+    audio = stt.record_vad()
     t0 = time.perf_counter()
     text = stt.transcribe(audio)
     print(f"Transkrip ({time.perf_counter() - t0:.2f}s): {text}")
