@@ -5,8 +5,16 @@ import warnings
 
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 1280  # 80 ms @ 16 kHz (required by openWakeWord)
+CUSTOM_WAKE_MODEL_PATH = Path("data/hey_bay_max.onnx")
 DEFAULT_WAKE_MODEL = "hey_jarvis"
 DEFAULT_THRESHOLD = 0.45
+
+
+def get_default_wake_model() -> str:
+    """Return local custom wake model path if present, otherwise built-in fallback."""
+    if CUSTOM_WAKE_MODEL_PATH.is_file():
+        return CUSTOM_WAKE_MODEL_PATH.as_posix()
+    return DEFAULT_WAKE_MODEL
 
 
 class WakeWordGate:
@@ -154,11 +162,16 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Tes wake word Baymax (openWakeWord)")
-    parser.add_argument("--wake", default=DEFAULT_WAKE_MODEL, help="Nama model bawaan atau path .onnx")
+    parser.add_argument(
+        "--wake",
+        default=None,
+        help="Nama model bawaan atau path .onnx (default: data/hey_bay_max.onnx jika ada, selain itu hey_jarvis)",
+    )
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="Ambang skor deteksi (0-1)")
     args = parser.parse_args()
 
-    listener = BaymaxWakeWord(model=args.wake, threshold=args.threshold)
+    model_target = args.wake if args.wake is not None else get_default_wake_model()
+    listener = BaymaxWakeWord(model=model_target, threshold=args.threshold)
     print(f"Menunggu wake word '{listener.label}' (threshold={args.threshold})... Ctrl+C untuk keluar.")
     try:
         while True:

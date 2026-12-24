@@ -1,5 +1,6 @@
 import pytest
-from baymax.wake import WakeWordGate, resolve_wake_model
+from baymax import wake
+from baymax.wake import WakeWordGate, get_default_wake_model, resolve_wake_model
 
 
 def test_gate_requires_consecutive_frames_above_threshold():
@@ -37,3 +38,17 @@ def test_resolve_wake_model_rejects_missing_onnx_path(tmp_path):
     missing = tmp_path / "hey_baymax.onnx"
     with pytest.raises(FileNotFoundError):
         resolve_wake_model(str(missing))
+
+
+def test_get_default_wake_model_prefers_local_custom_model(tmp_path, monkeypatch):
+    custom_file = tmp_path / "hey_bay_max.onnx"
+    custom_file.write_bytes(b"fake-onnx")
+    monkeypatch.setattr(wake, "CUSTOM_WAKE_MODEL_PATH", custom_file)
+
+    assert get_default_wake_model() == custom_file.as_posix()
+
+
+def test_get_default_wake_model_falls_back_to_builtin(tmp_path, monkeypatch):
+    monkeypatch.setattr(wake, "CUSTOM_WAKE_MODEL_PATH", tmp_path / "missing.onnx")
+
+    assert get_default_wake_model() == wake.DEFAULT_WAKE_MODEL

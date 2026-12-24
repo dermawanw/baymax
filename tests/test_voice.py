@@ -16,13 +16,18 @@ def test_voice_system_prompt_mentions_tools():
     assert "get_recent_health_logs" in VOICE_SYSTEM_PROMPT
 
 
+def test_voice_system_prompt_acknowledges_voice_modality():
+    assert "microphone" in VOICE_SYSTEM_PROMPT
+    assert "speaker" in VOICE_SYSTEM_PROMPT
+
+
 def test_parse_args_defaults_and_overrides():
     default_args = parse_args([])
-    assert default_args.wake == "hey_jarvis"
+    assert default_args.wake is None
     assert default_args.threshold == 0.45
     assert default_args.manual is False
 
-    custom_args = parse_args(["--wake", "data/hey_baymax.onnx", "--threshold", "0.65", "--manual"])
-    assert custom_args.wake == "data/hey_baymax.onnx"
+    custom_args = parse_args(["--wake", "data/hey_bay_max.onnx", "--threshold", "0.65", "--manual"])
+    assert custom_args.wake == "data/hey_bay_max.onnx"
     assert custom_args.threshold == 0.65
     assert custom_args.manual is True

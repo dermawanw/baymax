@@ -18,7 +18,7 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
   - Spoken response loop (`src/baymax/voice.py`): sends transcripts to `brain.run_turn` with spoken-English prompt rules, strips Markdown (`clean_for_speech`), and plays audio back.
 - **Phase 2B — Hands-Free Mode (`baymax-voice`)**
   - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).
-  - Wake Word (`src/baymax/wake.py`): CPU `openwakeword` listener (`hey_jarvis` default, `--threshold 0.45`, `patience=2`, post-turn `1.0s` cooldown) with support for custom `.onnx` wake models.
+  - Wake Word (`src/baymax/wake.py`): CPU `openwakeword` listener (auto-uses local `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`; `--threshold 0.45`, `patience=2`, post-turn `1.0s` cooldown) with support for custom `.onnx` wake models.
 
 ## Prerequisites
 
@@ -40,7 +40,7 @@ Run text CLI mode:
 uv run baymax
 ```
 
-Run hands-free voice mode (default wake word `hey_jarvis`, threshold `0.45`):
+Run hands-free voice mode (auto-uses `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`, threshold `0.45`):
 
 ```bash
 uv run baymax-voice
@@ -49,7 +49,7 @@ uv run baymax-voice
 Optional flags for voice mode:
 
 ```bash
-uv run baymax-voice --wake data/hey_baymax.onnx --threshold 0.5
+uv run baymax-voice --wake data/hey_bay_max.onnx --threshold 0.5
 uv run baymax-voice --manual  # Enter to start speaking, Silero VAD auto-stop
 ```
 

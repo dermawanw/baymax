@@ -2,11 +2,14 @@ import argparse
 import re
 import time
 from baymax.brain import run_turn
-from baymax.wake import DEFAULT_THRESHOLD, DEFAULT_WAKE_MODEL
+from baymax.wake import DEFAULT_THRESHOLD, get_default_wake_model
 
 VOICE_SYSTEM_PROMPT = (
     "You are Baymax, a calm, empathetic, and concise personal healthcare companion. "
     "Respond in natural spoken English in 1 to 3 short sentences. "
+    "You are communicating by voice: you hear the user through a microphone "
+    "(transcribed speech) and reply aloud through a speaker, so do not claim "
+    "you can only read typed text or cannot hear them. "
     "Do not use Markdown, bullet points, asterisks, or emojis. "
     "TOOL RULE: If the user asks to calculate BMI, log a health note or symptom, "
     "or check recent health logs, you MUST immediately call the appropriate tool "
@@ -26,8 +29,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Baymax voice assistant loop")
     parser.add_argument(
         "--wake",
-        default=DEFAULT_WAKE_MODEL,
-        help="Nama model openWakeWord bawaan atau path file .onnx kustom (default: hey_jarvis)",
+        default=None,
+        help=(
+            "Nama model openWakeWord bawaan atau path file .onnx kustom "
+            "(default: data/hey_bay_max.onnx jika ada, selain itu hey_jarvis)"
+        ),
     )
     parser.add_argument(
         "--threshold",
@@ -49,6 +55,7 @@ def main(argv: list[str] | None = None) -> None:
     from baymax.wake import BaymaxWakeWord
 
     args = parse_args(argv)
+    wake_model = args.wake if args.wake is not None else get_default_wake_model()
 
     print("Memuat modul suara (CPU)...")
     t0 = time.perf_counter()
@@ -57,7 +64,7 @@ def main(argv: list[str] | None = None) -> None:
     wake = (
         None
         if args.manual
-        else BaymaxWakeWord(model=args.wake, threshold=args.threshold)
+        else BaymaxWakeWord(model=wake_model, threshold=args.threshold)
     )
     mode_info = "manual (Enter + VAD)" if wake is None else f"wake word '{wake.label}'"
     print(f"Baymax siap ({time.perf_counter() - t0:.1f}s) — mode: {mode_info}. Tekan Ctrl+C untuk keluar.\n")
