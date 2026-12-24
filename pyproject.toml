@@ -1,7 +1,7 @@
 [project]
 name = "baymax"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local voice-interactive healthcare companion powered by Ollama, faster-whisper, and Pocket TTS."
 readme = "README.md"
 authors = [
     { name = "dermawanw", email = "rizaldermawanw@gmail.com" }
@@ -12,7 +12,8 @@ dependencies = [
 ]
 
 [project.scripts]
-baymax = "baymax:main"
+baymax = "baymax.cli:main"
+baymax-voice = "baymax.voice:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
