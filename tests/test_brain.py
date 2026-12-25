@@ -94,3 +94,51 @@ def test_run_turn_uses_custom_system_prompt(monkeypatch):
 
     assert reply == "Hello."
     assert captured[0][0] == {"role": "system", "content": "Custom voice prompt"}
+
+
+def test_run_turn_passes_images_only_for_current_turn_and_excludes_from_history(monkeypatch):
+    captured_messages = []
+
+    def fake_chat(**kwargs):
+        captured_messages.append([dict(m) for m in kwargs["messages"]])
+        return _fake_response("Terlihat kemerahan ringan. Sebaiknya periksa ke dokter.")
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+
+    history: list[dict] = []
+    reply1 = brain.run_turn(history, "Lihat ini", images=[b"\xff\xd8fake"])
+    assert "kemerahan" in reply1
+    assert captured_messages[0][-1] == {
+        "role": "user",
+        "content": "Lihat ini",
+        "images": [b"\xff\xd8fake"],
+    }
+    assert history == [
+        {"role": "user", "content": "Lihat ini"},
+        {"role": "assistant", "content": reply1},
+    ]
+    assert "images" not in history[0]
+
+    brain.run_turn(history, "Apakah berbahaya?")
+    assert all("images" not in msg for msg in captured_messages[1])
+
+
+def test_run_turn_omits_images_key_when_none_or_empty(monkeypatch):
+    captured = []
+
+    def fake_chat(**kwargs):
+        captured.append([dict(m) for m in kwargs["messages"]])
+        return _fake_response("OK")
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+
+    brain.run_turn([], "Halo", images=None)
+    brain.run_turn([], "Halo lagi", images=[])
+    assert "images" not in captured[0][-1]
+    assert "images" not in captured[1][-1]
+
+
+def test_system_prompt_includes_visual_safety_boundary():
+    prompt_lower = brain.SYSTEM_PROMPT.lower()
+    assert "gambar" in prompt_lower
+    assert "diagnosis" in prompt_lower
