@@ -1,13 +1,20 @@
+import json
+import threading
+from baymax.state import BaymaxState, OverlayController
 from baymax.vision import VisionError
 from baymax.voice import (
+    CLOSE_PANEL_REPLY,
+    EXIT_REPLY,
     VISION_DISABLED_REPLY,
     VISION_ERROR_REPLY,
     VOICE_SYSTEM_PROMPT,
     clean_for_speech,
+    is_close_panel_command,
     is_exit_command,
     is_vision_command,
     parse_args,
     resolve_vision_images,
+    run_voice_loop,
 )
 
 
@@ -130,3 +137,158 @@ def test_resolve_vision_images_handles_normal_disabled_and_camera_error(capsys):
         "What do you see?", vision_enabled=True, capture_fn=fail_capture
     ) == (None, VISION_ERROR_REPLY)
     assert "no webcam available on index 0" in capsys.readouterr().out
+
+
+def test_is_close_panel_command_matches_explicit_phrases_and_avoids_false_positives():
+    assert is_close_panel_command("Close health logs.") is True
+    assert is_close_panel_command("Please hide my health history.") is True
+    assert is_close_panel_command("Hide the panel.") is True
+    assert is_close_panel_command("Close panel") is True
+
+    assert is_close_panel_command("") is False
+    assert is_close_panel_command("I feel dizzy when I close my eyes.") is False
+    assert is_close_panel_command("Show my health logs.") is False
+
+
+def test_voice_parse_args_ui_flags():
+    defaults = parse_args([])
+    assert defaults.ui is False
+    assert defaults.edge == "right"
+    assert defaults.hide_delay == 3.0
+    assert defaults.show_idle is False
+
+    custom = parse_args(["--ui", "--edge", "left", "--hide-delay", "5.5", "--show-idle"])
+    assert custom.ui is True
+    assert custom.edge == "left"
+    assert custom.hide_delay == 5.5
+    assert custom.show_idle is True
+
+
+def test_run_voice_loop_emits_states_opens_and_closes_health_panel_and_exits():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    spoken = []
+    states_seen = []
+
+    orig_emit = ctrl.emit
+
+    def recording_emit(event):
+        states_seen.append(event)
+        orig_emit(event)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    transcripts = iter(
+        [
+            "Show my recent health logs.",
+            "Close health logs.",
+            "Stop your system.",
+        ]
+    )
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            spoken.append(text)
+
+    def fake_turn(
+        history,
+        user_text,
+        *,
+        images=None,
+        system_prompt="",
+        on_tool_call=None,
+        on_tool_result=None,
+    ):
+        if on_tool_call:
+            on_tool_call("get_recent_health_logs", {"limit": 5})
+        if on_tool_result:
+            on_tool_result(
+                "get_recent_health_logs",
+                {"limit": 5},
+                json.dumps(
+                    {
+                        "count": 1,
+                        "entries": [
+                            {
+                                "timestamp": "2026-12-25T14:00:00+00:00",
+                                "note": "Mild headache",
+                                "pain_scale": 2,
+                            }
+                        ],
+                    }
+                ),
+            )
+        return "You logged a mild headache with pain level 2."
+
+    args = parse_args(["--manual", "--ui"])
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=args,
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=fake_turn,
+    )
+
+    assert any(ev.health_logs_loading for ev in states_seen)
+    assert any(ev.health_logs and ev.health_logs[0].note == "Mild headache" for ev in states_seen)
+    assert any(ev.close_health_logs for ev in states_seen)
+    assert states_seen[-1].shutdown is True
+    assert ctrl.shutdown_requested is True
+    assert CLOSE_PANEL_REPLY in spoken
+    assert EXIT_REPLY in spoken
+
+
+def test_run_voice_loop_preserves_error_state_without_immediate_idle_overwrite():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    states_seen = []
+
+    orig_emit = ctrl.emit
+
+    def recording_emit(event):
+        states_seen.append(event)
+        orig_emit(event)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    transcripts = iter(["Hello Baymax", "Stop your system"])
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            pass
+
+    def failing_turn(*args, **kwargs):
+        raise ConnectionError("Ollama offline")
+
+    args = parse_args(["--manual", "--ui"])
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=args,
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=failing_turn,
+    )
+
+    error_idx = next(i for i, ev in enumerate(states_seen) if ev.state is BaymaxState.ERROR)
+    # Next event after ConnectionError must be the next LISTENING turn, NOT an immediate IDLE overwrite.
+    assert states_seen[error_idx + 1].state is BaymaxState.LISTENING
