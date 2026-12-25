@@ -2,6 +2,7 @@ from io import BytesIO
 import pytest
 from baymax.vision import (
     DEFAULT_MAX_DIMENSION,
+    DEFAULT_WARMUP_FRAMES,
     VisionError,
     capture_webcam_bytes,
     compute_resized_dimensions,
@@ -107,6 +108,18 @@ def test_capture_webcam_bytes_discards_warmup_and_releases_camera():
     assert cap.read_count == 3
     assert seen == [("final_frame", 512, 80)]
     assert cap.released is True
+
+    assert DEFAULT_WARMUP_FRAMES == 10
+    default_frames = [(True, f"w{i}") for i in range(10)] + [(True, "exposed_frame")]
+    default_cap = _FakeCapture(opened=True, frames=default_frames)
+    default_seen = []
+    capture_webcam_bytes(
+        capture_factory=lambda _: default_cap,
+        encode_frame=lambda frame, _m, _q: (default_seen.append(frame), b"\xff\xd8ok")[1],
+    )
+    assert default_cap.read_count == 11
+    assert default_seen == ["exposed_frame"]
+    assert default_cap.released is True
 
 
 def test_capture_webcam_bytes_always_releases_on_open_or_read_failure():
