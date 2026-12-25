@@ -173,3 +173,32 @@ def test_run_turn_with_images_and_tool_call_keeps_images_in_turn_only(monkeypatc
     assert captured_messages[0][1]["images"] == [b"\xff\xd8rash"]
     assert captured_messages[1][1]["images"] == [b"\xff\xd8rash"]
     assert "images" not in history[0]
+
+
+def test_run_turn_invokes_on_tool_call_and_on_tool_result_in_order(monkeypatch):
+    events = []
+    responses = iter(
+        [
+            _fake_response(
+                tool_calls=[
+                    _fake_tool_call("calculate_bmi", {"weight_kg": 70, "height_cm": 175})
+                ]
+            ),
+            _fake_response("BMI Anda 22.86."),
+        ]
+    )
+    monkeypatch.setattr(brain, "chat", lambda **_: next(responses))
+
+    reply = brain.run_turn(
+        [],
+        "Hitung BMI",
+        on_tool_call=lambda name, args: events.append(("call", name, args)),
+        on_tool_result=lambda name, args, result: events.append(("result", name, args, result)),
+    )
+
+    assert "22.86" in reply
+    assert len(events) == 2
+    assert events[0] == ("call", "calculate_bmi", {"weight_kg": 70, "height_cm": 175})
+    assert events[1][0] == "result"
+    assert events[1][1] == "calculate_bmi"
+    assert "22.86" in events[1][3]

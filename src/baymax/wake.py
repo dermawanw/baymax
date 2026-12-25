@@ -1,5 +1,6 @@
 from pathlib import Path
 import queue
+import threading
 import time
 import warnings
 
@@ -119,7 +120,12 @@ class BaymaxWakeWord:
         prep.accumulated_samples = 0
         prep.feature_buffer = self._blank_features.copy()
 
-    def wait_for_wake(self, *, cooldown_s: float | None = None) -> tuple[str, float]:
+    def wait_for_wake(
+        self,
+        *,
+        cooldown_s: float | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> tuple[str, float] | None:
         np = self._np
         sd = self._sd
 
@@ -142,7 +148,12 @@ class BaymaxWakeWord:
             callback=callback,
         ):
             while True:
-                chunk = audio_queue.get()
+                if stop_event is not None and stop_event.is_set():
+                    return None
+                try:
+                    chunk = audio_queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
                 if residual.size:
                     chunk = np.concatenate([residual, chunk])
 
