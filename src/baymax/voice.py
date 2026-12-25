@@ -49,24 +49,41 @@ CLOSE_PANEL_PHRASES = (
     "hide health logs",
     "close health history",
     "hide health history",
+    "close the health logs",
+    "hide the health logs",
+    "close the health history",
+    "hide the health history",
     "close my health logs",
     "hide my health logs",
     "close my health history",
     "hide my health history",
+    "close logs",
+    "hide logs",
+    "close history",
+    "hide history",
     "close panel",
     "hide panel",
     "close the panel",
     "hide the panel",
+    "close it",
+    "hide it",
+    "dismiss",
 )
 CLOSE_PANEL_REPLY = "Okay, I hid your health history."
 
 VISION_PHRASES = (
     "look at this",
     "look at my",
+    "look again",
     "take a look",
+    "take another look",
     "have a look",
     "what do you see",
+    "what can you see",
+    "what you see",
     "can you see this",
+    "can you see me",
+    "do you see me",
     "check this out",
     "scan this",
     "use your camera",
@@ -106,7 +123,11 @@ def is_close_panel_command(text: str) -> bool:
     normalized = _normalize_command(text)
     if not normalized:
         return False
-    return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in CLOSE_PANEL_PHRASES)
+    for phrase in CLOSE_PANEL_PHRASES:
+        for match in re.finditer(rf"\b{re.escape(phrase)}\b", normalized):
+            if not _VISION_NEGATION_RE.search(normalized[: match.start()]):
+                return True
+    return False
 
 
 def is_vision_command(text: str) -> bool:

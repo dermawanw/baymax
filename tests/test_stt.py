@@ -41,3 +41,20 @@ def test_record_vad_returns_empty_array_and_closes_stream_when_stop_event_set():
     assert isinstance(audio, np.ndarray)
     assert audio.size == 0
     assert closed == [True]
+
+
+def test_initial_prompt_includes_voice_vision_and_health_panel_phrases():
+    pytest.importorskip("numpy")
+    from baymax.stt import INITIAL_PROMPT
+
+    prompt_lower = INITIAL_PROMPT.lower()
+    for phrase in (
+        "recent health logs",
+        "health history",
+        "close",
+        "hide",
+        "can you see me",
+        "what do you see",
+        "look at this",
+    ):
+        assert phrase in prompt_lower
