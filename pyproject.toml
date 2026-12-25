@@ -1,7 +1,7 @@
 [project]
 name = "baymax"
 version = "0.1.0"
-description = "Local voice-interactive healthcare companion powered by Ollama, faster-whisper, and Pocket TTS."
+description = "Local personal healthcare companion with Ollama (medgemma2:e4b), hands-free voice, on-demand vision, and a floating desktop overlay."
 readme = "README.md"
 authors = [
     { name = "dermawanw", email = "rizaldermawanw@gmail.com" }
