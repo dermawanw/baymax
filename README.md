@@ -23,6 +23,10 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
   - In-memory Vision Pipeline (`src/baymax/vision.py`): loads local image files or captures a single webcam snapshot (discarding warmup frames and immediately releasing the camera), normalizes EXIF orientation and color mode, resizes longest side to `<= 1024px`, and encodes JPEG bytes in memory without writing photos to disk.
   - Ephemeral Multimodal Brain (`src/baymax/brain.py`): sends `images` only on the active turn without retaining image bytes in multi-turn `history`, with non-diagnostic visual safety guidance.
   - CLI & Voice Triggers: `/image <path> [question]` and `/look [question]` in `baymax` CLI (`--camera`), plus explicit spoken English triggers (e.g. *"look at this"*, *"take a look"*, *"what do you see"*) and `--camera` / `--no-vision` flags in `baymax-voice`.
+- **Phase 3B - Floating Edge Overlay & Health History UI (`--ui`)**
+  - Decoupled State Layer (`src/baymax/state.py`): pure-Python `BaymaxState` (`IDLE`, `LISTENING`, `LOOKING`, `THINKING`, `SPEAKING`, `ERROR`) and thread-safe `OverlayController` (hidden when idle by default, visible on summon, timed hide after `IDLE`/`ERROR`).
+  - Borderless Always-on-Top Overlay (`src/baymax/ui.py`): zero-dependency `tkinter` floating Baymax face with Win32 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` so it appears at the screen edge over maximized and borderless fullscreen apps without stealing focus (Windows DirectX/Vulkan exclusive fullscreen games bypass DWM overlays).
+  - On-Demand Health History Card: automatically opens beside Baymax whenever `get_recent_health_logs` runs, with paginated newest-first cards (`< Prev` / `Next >`), Loading/Empty/Error states, `x` click close, right-click `"Quit Baymax"`, and voice close commands (e.g. *"close health logs"*, *"hide panel"*).
 
 ## Prerequisites
 
@@ -58,9 +62,12 @@ uv run baymax-voice --wake data/hey_bay_max.onnx --threshold 0.5
 uv run baymax-voice --manual  # Enter to start speaking, Silero VAD auto-stop
 uv run baymax-voice --camera 0
 uv run baymax-voice --no-vision
+uv run baymax-voice --ui  # Floating edge Baymax overlay + on-demand Health History card
+uv run baymax-voice --ui --edge left --hide-delay 4.0
+uv run baymax-voice --ui --show-idle  # Keep Baymax badge visible during IDLE
 ```
 
-Test individual audio and vision modules:
+Test individual audio, vision, and overlay UI modules:
 
 ```bash
 uv run python -m baymax.wake
@@ -68,6 +75,7 @@ uv run python -m baymax.stt
 uv run python -m baymax.tts
 uv run python -m baymax.vision --file path/to/image.jpg
 uv run python -m baymax.vision --camera 0
+uv run python -m baymax.ui --demo
 ```
 
 ## Testing & CI
@@ -88,19 +96,24 @@ uv run --no-default-groups --group dev pytest -v
 
 ```text
 src/baymax/
-├── brain.py   # Ollama chat loop + tool dispatch + per-turn vision images
+├── brain.py   # Ollama chat loop + tool dispatch/hooks + per-turn vision images
 ├── cli.py     # Text CLI with /image, /look, and /think commands
+├── state.py   # Pure-Python Baymax state machine & health log event parser
 ├── tools.py   # Deterministic BMI & local JSONL health log tools
+├── ui.py      # Borderless always-on-top Tkinter Baymax face & Health History card
 ├── vision.py  # In-memory image resize/encode & on-demand webcam snapshot
 ├── vad.py     # Streaming Silero VAD ONNX wrapper & endpoint state machine
 ├── wake.py    # openWakeWord listener & trigger/cooldown gate
 ├── stt.py     # Microphone capture (VAD & PTT) + faster-whisper STT
 ├── tts.py     # Pocket TTS voice cloning + sounddevice playback
-└── voice.py   # Hands-free & manual voice loop with on-demand vision triggers
+└── voice.py   # Hands-free & manual voice loop with vision and overlay integration
 tests/
 ├── test_brain.py
 ├── test_cli.py
+├── test_state.py
+├── test_stt.py
 ├── test_tools.py
+├── test_ui.py
 ├── test_vad.py
 ├── test_vision.py
 ├── test_voice.py

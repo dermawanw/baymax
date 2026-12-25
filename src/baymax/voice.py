@@ -1,8 +1,10 @@
 import argparse
 from collections.abc import Callable
 import re
+import threading
 import time
 from baymax.brain import run_turn
+from baymax.state import BaymaxState, OverlayController, UIEvent, parse_health_logs_tool_result
 from baymax.vision import VisionError, capture_webcam_bytes
 from baymax.wake import DEFAULT_THRESHOLD, get_default_wake_model
 
@@ -41,6 +43,22 @@ EXIT_PHRASES = (
 )
 EXACT_EXIT_COMMANDS = frozenset({"exit", "quit", "stop", "goodbye", "bye"})
 EXIT_REPLY = "Shutting down now. Take care."
+
+CLOSE_PANEL_PHRASES = (
+    "close health logs",
+    "hide health logs",
+    "close health history",
+    "hide health history",
+    "close my health logs",
+    "hide my health logs",
+    "close my health history",
+    "hide my health history",
+    "close panel",
+    "hide panel",
+    "close the panel",
+    "hide the panel",
+)
+CLOSE_PANEL_REPLY = "Okay, I hid your health history."
 
 VISION_PHRASES = (
     "look at this",
@@ -82,6 +100,13 @@ def is_exit_command(text: str) -> bool:
     if normalized in EXACT_EXIT_COMMANDS:
         return True
     return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in EXIT_PHRASES)
+
+
+def is_close_panel_command(text: str) -> bool:
+    normalized = _normalize_command(text)
+    if not normalized:
+        return False
+    return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in CLOSE_PANEL_PHRASES)
 
 
 def is_vision_command(text: str) -> bool:
@@ -150,7 +175,190 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Nonaktifkan pengambilan snapshot kamera on-demand pada mode suara",
     )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Tampilkan overlay Baymax mengambang di pinggir layar (always-on-top)",
+    )
+    parser.add_argument(
+        "--edge",
+        choices=("right", "left"),
+        default="right",
+        help="Sisi layar tempat overlay Baymax menempel (default: right)",
+    )
+    parser.add_argument(
+        "--hide-delay",
+        type=float,
+        default=3.0,
+        help="Jeda detik sebelum overlay sembunyi otomatis setelah IDLE/ERROR (default: 3.0)",
+    )
+    parser.add_argument(
+        "--show-idle",
+        action="store_true",
+        help="Tetap tampilkan Baymax kecil di pinggir layar saat IDLE (tidak sembunyi otomatis)",
+    )
     return parser.parse_args(argv)
+
+
+def _emit_ui(controller: OverlayController | None, event: UIEvent) -> None:
+    if controller is not None:
+        controller.emit(event)
+
+
+def run_voice_loop(
+    *,
+    stt,
+    tts,
+    wake=None,
+    args: argparse.Namespace,
+    controller: OverlayController | None = None,
+    stop_event: threading.Event | None = None,
+    input_fn: Callable[[str], str] = input,
+    turn_fn: Callable[..., str] = run_turn,
+    capture_fn: Callable[[int], bytes] = capture_webcam_bytes,
+) -> None:
+    history: list[dict] = []
+    first_turn = True
+    hold_error = False
+
+    def _on_tool_call(fn_name: str, _tool_args: dict) -> None:
+        if fn_name == "get_recent_health_logs":
+            _emit_ui(
+                controller,
+                UIEvent(
+                    BaymaxState.THINKING,
+                    subtitle="Loading health history...",
+                    health_logs_loading=True,
+                ),
+            )
+
+    def _on_tool_result(fn_name: str, _tool_args: dict, result: str) -> None:
+        if fn_name == "get_recent_health_logs":
+            entries, error = parse_health_logs_tool_result(result)
+            _emit_ui(
+                controller,
+                UIEvent(
+                    BaymaxState.THINKING,
+                    health_logs=entries if error is None else None,
+                    health_logs_error=error,
+                ),
+            )
+
+    try:
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+
+            if wake is None:
+                try:
+                    input_fn("Tekan Enter untuk mulai bicara...")
+                except EOFError:
+                    break
+                if stop_event is not None and stop_event.is_set():
+                    break
+            else:
+                print(f"Menunggu panggilan '{wake.label}'...")
+                wake_result = wake.wait_for_wake(
+                    cooldown_s=0.0 if first_turn else 1.0,
+                    stop_event=stop_event,
+                )
+                if wake_result is None:
+                    break
+                label, score = wake_result
+                print(f"[Wake] '{label}' terdeteksi ({score:.2f})")
+
+            first_turn = False
+            hold_error = False
+            _emit_ui(controller, UIEvent(BaymaxState.LISTENING, subtitle="Listening"))
+            audio = stt.record_vad(stop_event=stop_event)
+            if stop_event is not None and stop_event.is_set():
+                break
+
+            _emit_ui(controller, UIEvent(BaymaxState.THINKING, subtitle="Transcribing"))
+            user_text = stt.transcribe(audio)
+            if not user_text:
+                print("(Tidak ada ucapan terdeteksi)\n")
+                _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+                continue
+
+            print(f"Kamu   : {user_text}")
+            if is_exit_command(user_text):
+                print(f"Baymax : {EXIT_REPLY}\n")
+                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=EXIT_REPLY))
+                tts.speak(EXIT_REPLY)
+                _emit_ui(controller, UIEvent(BaymaxState.IDLE, shutdown=True))
+                break
+
+            if (
+                controller is not None
+                and controller.health_panel_open
+                and is_close_panel_command(user_text)
+            ):
+                print(f"Baymax : {CLOSE_PANEL_REPLY}\n")
+                _emit_ui(
+                    controller,
+                    UIEvent(
+                        BaymaxState.SPEAKING,
+                        subtitle=CLOSE_PANEL_REPLY,
+                        close_health_logs=True,
+                    ),
+                )
+                tts.speak(CLOSE_PANEL_REPLY)
+                _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+                continue
+
+            if is_vision_command(user_text) and not args.no_vision:
+                _emit_ui(controller, UIEvent(BaymaxState.LOOKING, subtitle="Looking"))
+
+            images, vision_notice = resolve_vision_images(
+                user_text,
+                vision_enabled=not args.no_vision,
+                camera_index=args.camera,
+                capture_fn=capture_fn,
+            )
+            if vision_notice is not None:
+                print(f"Baymax : {vision_notice}\n")
+                if vision_notice == VISION_ERROR_REPLY:
+                    _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Camera error"))
+                    hold_error = True
+                    tts.speak(vision_notice)
+                else:
+                    _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle="Vision disabled"))
+                    tts.speak(vision_notice)
+                    _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+                continue
+            if images is not None:
+                print(f"[Vision] Snapshot kamera {args.camera} diambil ({len(images[0])} bytes).")
+
+            _emit_ui(controller, UIEvent(BaymaxState.THINKING, subtitle="Thinking"))
+            t1 = time.perf_counter()
+            try:
+                reply = turn_fn(
+                    history,
+                    user_text,
+                    images=images,
+                    system_prompt=VOICE_SYSTEM_PROMPT,
+                    on_tool_call=_on_tool_call if controller is not None else None,
+                    on_tool_result=_on_tool_result if controller is not None else None,
+                )
+            except ConnectionError:
+                print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
+                _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
+                hold_error = True
+                continue
+
+            spoken = clean_for_speech(reply)
+            print(f"Baymax : {spoken} ({time.perf_counter() - t1:.1f}s)\n")
+
+            if spoken:
+                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=spoken[:64]))
+                tts.speak(spoken)
+            _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+    except KeyboardInterrupt:
+        print("\nSesi suara dihentikan.")
+    finally:
+        if controller is not None and not controller.shutdown_requested:
+            _emit_ui(controller, UIEvent(BaymaxState.IDLE, shutdown=True))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -171,63 +379,37 @@ def main(argv: list[str] | None = None) -> None:
         else BaymaxWakeWord(model=wake_model, threshold=args.threshold)
     )
     mode_info = "manual (Enter + VAD)" if wake is None else f"wake word '{wake.label}'"
-    print(f"Baymax siap ({time.perf_counter() - t0:.1f}s) — mode: {mode_info}. Tekan Ctrl+C untuk keluar.\n")
+    ui_info = f", overlay: {args.edge}" if args.ui else ""
+    print(f"Baymax siap ({time.perf_counter() - t0:.1f}s), mode: {mode_info}{ui_info}. Tekan Ctrl+C untuk keluar.\n")
 
-    history: list[dict] = []
-    first_turn = True
+    if not args.ui:
+        run_voice_loop(stt=stt, tts=tts, wake=wake, args=args)
+        return
+
+    from baymax.ui import BaymaxOverlayApp
+
+    stop_event = threading.Event()
+    controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=args.show_idle)
+    worker = threading.Thread(
+        target=run_voice_loop,
+        kwargs={
+            "stt": stt,
+            "tts": tts,
+            "wake": wake,
+            "args": args,
+            "controller": controller,
+            "stop_event": stop_event,
+        },
+        daemon=True,
+    )
+    worker.start()
     try:
-        while True:
-            if wake is None:
-                input("Tekan Enter untuk mulai bicara...")
-            else:
-                print(f"Menunggu panggilan '{wake.label}'...")
-                label, score = wake.wait_for_wake(cooldown_s=0.0 if first_turn else 1.0)
-                print(f"[Wake] '{label}' terdeteksi ({score:.2f})")
-
-            first_turn = False
-            audio = stt.record_vad()
-            user_text = stt.transcribe(audio)
-            if not user_text:
-                print("(Tidak ada ucapan terdeteksi)\n")
-                continue
-
-            print(f"Kamu   : {user_text}")
-            if is_exit_command(user_text):
-                print(f"Baymax : {EXIT_REPLY}\n")
-                tts.speak(EXIT_REPLY)
-                break
-
-            images, vision_notice = resolve_vision_images(
-                user_text,
-                vision_enabled=not args.no_vision,
-                camera_index=args.camera,
-            )
-            if vision_notice is not None:
-                print(f"Baymax : {vision_notice}\n")
-                tts.speak(vision_notice)
-                continue
-            if images is not None:
-                print(f"[Vision] Snapshot kamera {args.camera} diambil ({len(images[0])} bytes).")
-
-            t1 = time.perf_counter()
-            try:
-                reply = run_turn(
-                    history,
-                    user_text,
-                    images=images,
-                    system_prompt=VOICE_SYSTEM_PROMPT,
-                )
-            except ConnectionError:
-                print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
-                continue
-
-            spoken = clean_for_speech(reply)
-            print(f"Baymax : {spoken} ({time.perf_counter() - t1:.1f}s)\n")
-
-            if spoken:
-                tts.speak(spoken)
-    except KeyboardInterrupt:
-        print("\nSesi suara dihentikan.")
+        app = BaymaxOverlayApp(controller, edge=args.edge, on_close=stop_event.set)
+        app.run()
+    finally:
+        stop_event.set()
+        controller.request_shutdown()
+        worker.join(timeout=1.0)
 
 
 if __name__ == "__main__":

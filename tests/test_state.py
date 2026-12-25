@@ -1,0 +1,142 @@
+import json
+from baymax.state import (
+    BaymaxState,
+    HealthLogEntry,
+    OverlayController,
+    UIEvent,
+    parse_health_logs_tool_result,
+)
+
+
+def test_parse_health_logs_orders_newest_first_and_handles_empty_and_errors():
+    payload = json.dumps(
+        {
+            "count": 2,
+            "entries": [
+                {"timestamp": "2026-12-24T10:00:00+00:00", "note": "Older", "pain_scale": 2},
+                {"timestamp": "2026-12-25T14:00:00+00:00", "note": "Newer", "pain_scale": 15},
+            ],
+        }
+    )
+    entries, error = parse_health_logs_tool_result(payload)
+    assert error is None
+    assert entries == (
+        HealthLogEntry("2026-12-25T14:00:00+00:00", "Newer", 10),
+        HealthLogEntry("2026-12-24T10:00:00+00:00", "Older", 2),
+    )
+
+    empty_entries, empty_err = parse_health_logs_tool_result(
+        json.dumps({"entries": [], "message": "Belum ada catatan kesehatan."})
+    )
+    assert empty_entries == ()
+    assert empty_err is None
+
+    bad_entries, bad_err = parse_health_logs_tool_result(
+        "Error saat menjalankan 'get_recent_health_logs': boom"
+    )
+    assert bad_entries == ()
+    assert bad_err is not None and "boom" in bad_err
+
+    malformed_entries, malformed_err = parse_health_logs_tool_result("{not-json")
+    assert malformed_entries == ()
+    assert malformed_err is not None
+
+
+def test_controller_option_a_starts_hidden_shows_on_summon_and_auto_hides():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    assert ctrl.visible is False
+    assert ctrl.current_state is BaymaxState.IDLE
+
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening"))
+    assert ctrl.drain(now=10.0) is True
+    assert ctrl.visible is True
+    assert ctrl.current_state is BaymaxState.LISTENING
+    assert ctrl.hide_deadline is None
+
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=15.0)
+    assert ctrl.visible is True
+    assert ctrl.hide_deadline == 18.0
+    assert ctrl.tick(now=17.9) is False
+    assert ctrl.visible is True
+    assert ctrl.tick(now=18.0) is True
+    assert ctrl.visible is False
+    assert ctrl.hide_deadline is None
+
+
+def test_controller_error_holds_for_hide_delay_then_reverts_to_idle_and_hides():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    ctrl.emit(UIEvent(BaymaxState.ERROR, subtitle="Camera unavailable"))
+    ctrl.drain(now=20.0)
+    assert ctrl.visible is True
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.hide_deadline == 23.0
+
+    assert ctrl.tick(now=22.5) is False
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.tick(now=23.0) is True
+    assert ctrl.current_state is BaymaxState.IDLE
+    assert ctrl.visible is False
+
+
+def test_controller_keeps_visible_while_health_panel_open_and_hides_on_dismiss():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entry = HealthLogEntry("2026-12-25T14:00:00+00:00", "Mild headache", 3)
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs_loading=True))
+    ctrl.drain(now=1.0)
+    assert ctrl.visible is True
+    assert ctrl.health_panel_open is True
+    assert ctrl.health_logs_loading is True
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=1.2)
+    assert ctrl.health_panel_open is True
+    assert ctrl.health_logs_loading is False
+    assert ctrl.health_logs == (entry,)
+
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=5.0)
+    assert ctrl.visible is True
+    assert ctrl.hide_deadline is None
+    assert ctrl.tick(now=100.0) is False
+    assert ctrl.visible is True
+
+    ctrl.dismiss_health_panel(now=101.0)
+    assert ctrl.health_panel_open is False
+    assert ctrl.visible is False
+
+
+def test_controller_error_reverts_to_idle_even_while_health_panel_is_open():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entry = HealthLogEntry("2026-12-25T14:00:00+00:00", "Mild headache", 2)
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=10.0)
+    assert ctrl.health_panel_open is True
+
+    ctrl.emit(UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
+    ctrl.drain(now=12.0)
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.hide_deadline == 15.0
+
+    assert ctrl.tick(now=14.9) is False
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.tick(now=15.0) is True
+    assert ctrl.current_state is BaymaxState.IDLE
+    # Panel remains visible until dismissed.
+    assert ctrl.visible is True
+    assert ctrl.health_panel_open is True
+
+
+def test_controller_show_idle_mode_and_shutdown_signal():
+    ctrl = OverlayController(hide_delay_s=2.0, show_idle=True)
+    assert ctrl.visible is True
+
+    ctrl.emit(UIEvent(BaymaxState.IDLE, shutdown=True))
+    ctrl.drain(now=1.0)
+    assert ctrl.shutdown_requested is True
+
+    ctrl2 = OverlayController(hide_delay_s=2.0, show_idle=False)
+    ctrl2.request_shutdown()
+    assert ctrl2.shutdown_requested is True

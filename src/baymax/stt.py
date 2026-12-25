@@ -1,4 +1,5 @@
 import queue
+import threading
 import time
 import numpy as np
 import sounddevice as sd
@@ -44,6 +45,7 @@ class BaymaxSTT:
         min_silence_ms: int = 1200,
         max_speech_ms: int = 15000,
         start_timeout_ms: int = 8000,
+        stop_event: threading.Event | None = None,
     ) -> np.ndarray:
         vad = self._get_vad()
         vad.reset()
@@ -60,6 +62,7 @@ class BaymaxSTT:
 
         print("Mendengarkan... (silakan bicara, otomatis berhenti saat hening)")
         residual = np.array([], dtype=np.float32)
+        stopped_early = False
 
         with sd.InputStream(
             samplerate=SAMPLE_RATE,
@@ -69,7 +72,13 @@ class BaymaxSTT:
             callback=callback,
         ):
             while True:
-                chunk = audio_queue.get()
+                if stop_event is not None and stop_event.is_set():
+                    stopped_early = True
+                    break
+                try:
+                    chunk = audio_queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
                 if residual.size:
                     chunk = np.concatenate([residual, chunk])
 
@@ -89,6 +98,8 @@ class BaymaxSTT:
                 if status in {"done", "timeout"}:
                     break
 
+        if stopped_early:
+            return np.array([], dtype=np.float32)
         frames = detector.collect()
         if not frames:
             return np.array([], dtype=np.float32)

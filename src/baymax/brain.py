@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from ollama import chat
@@ -29,6 +29,8 @@ def run_turn(
     think: bool = False,
     max_rounds: int = 5,
     system_prompt: str = SYSTEM_PROMPT,
+    on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
+    on_tool_result: Callable[[str, dict[str, Any], str], None] | None = None,
 ) -> str:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *history]
     user_message: dict[str, Any] = {"role": "user", "content": user_text}
@@ -60,6 +62,8 @@ def run_turn(
         for call in msg.tool_calls:
             fn_name = call.function.name
             args = dict(call.function.arguments)
+            if on_tool_call is not None:
+                on_tool_call(fn_name, args)
             fn = TOOL_REGISTRY.get(fn_name)
             if fn is None:
                 result = f"Error: tool '{fn_name}' tidak ditemukan."
@@ -68,6 +72,9 @@ def run_turn(
                     result = str(fn(**args))
                 except Exception as exc:
                     result = f"Error saat menjalankan '{fn_name}': {exc}"
+
+            if on_tool_result is not None:
+                on_tool_result(fn_name, args, result)
 
             print(f"  [tool] {fn_name}({args}) -> {result}")
             messages.append(
