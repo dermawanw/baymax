@@ -107,6 +107,28 @@ def test_controller_keeps_visible_while_health_panel_open_and_hides_on_dismiss()
     assert ctrl.visible is False
 
 
+def test_controller_error_reverts_to_idle_even_while_health_panel_is_open():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entry = HealthLogEntry("2026-12-25T14:00:00+00:00", "Mild headache", 2)
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=10.0)
+    assert ctrl.health_panel_open is True
+
+    ctrl.emit(UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
+    ctrl.drain(now=12.0)
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.hide_deadline == 15.0
+
+    assert ctrl.tick(now=14.9) is False
+    assert ctrl.current_state is BaymaxState.ERROR
+    assert ctrl.tick(now=15.0) is True
+    assert ctrl.current_state is BaymaxState.IDLE
+    # Panel remains visible until dismissed.
+    assert ctrl.visible is True
+    assert ctrl.health_panel_open is True
+
+
 def test_controller_show_idle_mode_and_shutdown_signal():
     ctrl = OverlayController(hide_delay_s=2.0, show_idle=True)
     assert ctrl.visible is True

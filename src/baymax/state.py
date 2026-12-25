@@ -113,7 +113,10 @@ class OverlayController:
             self.health_logs_error = None
             self.health_logs = tuple(event.health_logs)
 
-        if self.health_panel_open:
+        if self.current_state is BaymaxState.ERROR:
+            self.visible = True
+            self.hide_deadline = now + self.hide_delay_s
+        elif self.health_panel_open:
             self.visible = True
             self.hide_deadline = None
         elif self.current_state is BaymaxState.IDLE:
@@ -124,9 +127,6 @@ class OverlayController:
                 self.hide_deadline = now + self.hide_delay_s
             else:
                 self.hide_deadline = None
-        elif self.current_state is BaymaxState.ERROR:
-            self.visible = True
-            self.hide_deadline = now + self.hide_delay_s
         else:
             self.visible = True
             self.hide_deadline = None
@@ -164,5 +164,5 @@ class OverlayController:
         if self.current_state is BaymaxState.IDLE:
             self.hide_deadline = None
             self.visible = self.show_idle
-        elif self.current_state is BaymaxState.ERROR:
+        elif self.current_state is BaymaxState.ERROR and self.hide_deadline is None:
             self.hide_deadline = t + self.hide_delay_s

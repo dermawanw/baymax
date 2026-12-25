@@ -1,8 +1,9 @@
 import pytest
-from baymax.state import HealthLogEntry
+from baymax.state import BaymaxState, HealthLogEntry, OverlayController, UIEvent
 from baymax.ui import (
     BADGE_HEIGHT,
     BADGE_WIDTH,
+    BaymaxOverlayApp,
     CARD_GAP,
     CARD_HEIGHT,
     CARD_WIDTH,
@@ -73,3 +74,77 @@ def test_paginate_entries_clamps_pages_and_slices_exact_chunks():
 
     empty_items, empty_page, empty_total = paginate_entries((), page=0, page_size=4)
     assert (empty_items, empty_page, empty_total) == ((), 0, 1)
+
+
+def test_overlay_app_renders_all_health_card_states_and_keeps_pagination_footer_visible():
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+    except tk.TclError:
+        pytest.skip("Tk display not available in headless environment")
+
+    ctrl = OverlayController(hide_delay_s=2.0, show_idle=True)
+    app = BaymaxOverlayApp(ctrl, edge="right", poll_ms=25)
+    app._tk = tk
+    root = tk.Tk()
+    app._root = root
+    root.withdraw()
+    canvas = tk.Canvas(root, width=CARD_WIDTH + CARD_GAP + BADGE_WIDTH, height=CARD_HEIGHT)
+    canvas.pack()
+    app._canvas = canvas
+    app._card_frame = tk.Frame(canvas)
+
+    try:
+        # 1. Loading state
+        ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs_loading=True))
+        ctrl.drain(now=1.0)
+        app._render_health_card()
+
+        # 2. Empty state (previously crashed with TclError on tuple pady)
+        ctrl.emit(UIEvent(BaymaxState.SPEAKING, health_logs=()))
+        ctrl.drain(now=2.0)
+        app._render_health_card()
+
+        # 3. Error state (previously crashed with TclError on tuple pady)
+        ctrl.emit(UIEvent(BaymaxState.ERROR, health_logs_error="Malformed log file"))
+        ctrl.drain(now=3.0)
+        app._render_health_card()
+
+        # 4. Populated multi-page state with wrapped notes: footer must fit inside CARD_HEIGHT - 8
+        wrapped_entries = tuple(
+            HealthLogEntry(
+                f"2026-12-25T10:0{i}:00+00:00",
+                f"Persistent throbbing headache behind left eye after staring at screen entry {i}",
+                (i * 2) % 11,
+            )
+            for i in range(6)
+        )
+        ctrl.emit(UIEvent(BaymaxState.SPEAKING, health_logs=wrapped_entries))
+        ctrl.drain(now=4.0)
+        app._current_page = 0
+        app._render_health_card()
+        app._card_frame.configure(width=CARD_WIDTH - 8, height=CARD_HEIGHT - 8)
+        app._card_frame.pack_propagate(False)
+        app._card_frame.place(x=0, y=0, width=CARD_WIDTH - 8, height=CARD_HEIGHT - 8)
+        root.update_idletasks()
+
+        # Verify footer pagination widget sits fully within CARD_HEIGHT - 8 and paging works.
+        buttons = []
+        stack = list(app._card_frame.winfo_children())
+        while stack:
+            widget = stack.pop()
+            if isinstance(widget, tk.Button):
+                buttons.append(widget)
+            stack.extend(widget.winfo_children())
+
+        next_btn = next(b for b in buttons if b.cget("text") == "Next >")
+        footer = next_btn.master
+        assert footer.winfo_height() > 0
+        assert footer.winfo_y() + footer.winfo_height() <= CARD_HEIGHT - 8
+
+        next_btn.invoke()
+        assert app._current_page == 1
+    finally:
+        root.destroy()

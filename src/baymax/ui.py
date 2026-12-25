@@ -118,28 +118,66 @@ def _truncate_note(text: str, max_chars: int = 84) -> str:
     return compact[: max_chars - 3].rstrip() + "..."
 
 
-def _resolve_win32_hwnd(root) -> int | None:
+_WIN32_USER32 = None
+
+
+def _get_win32_user32():
+    global _WIN32_USER32
     if sys.platform != "win32":
         return None
+    if _WIN32_USER32 is not None:
+        return _WIN32_USER32
     try:
         import ctypes
+        from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = wintypes.LONG
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+        user32.SetWindowLongW.restype = wintypes.LONG
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        _WIN32_USER32 = user32
+        return user32
+    except Exception as exc:
+        print(f"[UI Warning] Unable to initialize Win32 user32 bindings: {exc}")
+        return None
+
+
+def _resolve_win32_hwnd(root) -> int | None:
+    user32 = _get_win32_user32()
+    if user32 is None:
+        return None
+    try:
+        from ctypes import wintypes
+
         wid = root.winfo_id()
-        hwnd = user32.GetAncestor(wid, 2)  # GA_ROOT = 2
+        hwnd = user32.GetAncestor(wintypes.HWND(wid), 2)  # GA_ROOT = 2
         return int(hwnd or wid)
-    except Exception:
+    except Exception as exc:
+        print(f"[UI Warning] Unable to resolve Win32 HWND: {exc}")
         return None
 
 
 def _apply_win32_no_activate(root) -> None:
+    user32 = _get_win32_user32()
     hwnd = _resolve_win32_hwnd(root)
-    if not hwnd:
+    if user32 is None or not hwnd:
         return
     try:
-        import ctypes
+        from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
         GWL_EXSTYLE = -20
         WS_EX_NOACTIVATE = 0x08000000
         WS_EX_TOOLWINDOW = 0x00000080
@@ -149,36 +187,45 @@ def _apply_win32_no_activate(root) -> None:
         SWP_NOACTIVATE = 0x0010
         SWP_FRAMECHANGED = 0x0020
 
-        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        hwnd_arg = wintypes.HWND(hwnd)
+        style = user32.GetWindowLongW(hwnd_arg, GWL_EXSTYLE)
         new_style = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+        user32.SetWindowLongW(hwnd_arg, GWL_EXSTYLE, new_style)
         user32.SetWindowPos(
-            hwnd,
-            0,
+            hwnd_arg,
+            wintypes.HWND(0),
             0,
             0,
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[UI Warning] Unable to apply WS_EX_NOACTIVATE: {exc}")
 
 
 def _show_win32_no_activate(root, x: int, y: int, w: int, h: int) -> None:
+    user32 = _get_win32_user32()
     hwnd = _resolve_win32_hwnd(root)
-    if not hwnd:
+    if user32 is None or not hwnd:
         return
     try:
-        import ctypes
+        from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        HWND_TOPMOST = -1
+        HWND_TOPMOST = wintypes.HWND(-1)
         SWP_NOACTIVATE = 0x0010
         SWP_SHOWWINDOW = 0x0040
-        user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
-    except Exception:
-        pass
+        user32.SetWindowPos(
+            wintypes.HWND(hwnd),
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    except Exception as exc:
+        print(f"[UI Warning] Unable to position topmost overlay: {exc}")
 
 
 def _draw_rounded_rect(
@@ -468,31 +515,30 @@ class BaymaxOverlayApp:
         close_btn.bind("<Leave>", lambda _e: close_btn.configure(bg=SURFACE_BG))
         close_btn.pack(side="right")
 
-        tk.Frame(frame, bg=BORDER_COLOR, height=1).pack(fill="x", padx=14, pady=(0, 8))
-
-        body = tk.Frame(frame, bg=SURFACE_BG)
-        body.pack(fill="both", expand=True, padx=14)
+        tk.Frame(frame, bg=BORDER_COLOR, height=1).pack(fill="x", padx=14, pady=(0, 6))
 
         if self.controller.health_logs_loading:
+            body = tk.Frame(frame, bg=SURFACE_BG)
+            body.pack(fill="both", expand=True, padx=14)
             tk.Label(
                 body,
                 text="Loading health history...",
                 bg=SURFACE_BG,
                 fg=INK_SECONDARY,
                 font=(self._font_family, 9),
-                pady=28,
-            ).pack(anchor="center")
+            ).pack(anchor="center", pady=28)
             return
 
         if self.controller.health_logs_error is not None:
+            body = tk.Frame(frame, bg=SURFACE_BG)
+            body.pack(fill="both", expand=True, padx=14)
             tk.Label(
                 body,
                 text="Could not load health history.",
                 bg=SURFACE_BG,
                 fg=CORAL_TEXT,
                 font=(self._font_family, 9, "bold"),
-                pady=(16, 4),
-            ).pack(anchor="w")
+            ).pack(anchor="w", pady=(16, 4))
             tk.Label(
                 body,
                 text=_truncate_note(self.controller.health_logs_error, max_chars=140),
@@ -506,20 +552,22 @@ class BaymaxOverlayApp:
 
         entries = self.controller.health_logs
         if not entries:
+            body = tk.Frame(frame, bg=SURFACE_BG)
+            body.pack(fill="both", expand=True, padx=14)
             tk.Label(
                 body,
                 text="No health logs recorded yet.",
                 bg=SURFACE_BG,
                 fg=INK_PRIMARY,
                 font=(self._font_family, 9, "bold"),
-                pady=(20, 4),
-            ).pack(anchor="center")
+            ).pack(anchor="center", pady=(20, 4))
             tk.Label(
                 body,
                 text="Say 'log a health note' anytime to add one.",
                 bg=SURFACE_BG,
                 fg=INK_SECONDARY,
                 font=(self._font_family, 8),
+                wraplength=CARD_WIDTH - 36,
             ).pack(anchor="center")
             return
 
@@ -528,51 +576,10 @@ class BaymaxOverlayApp:
         )
         self._current_page = clamped_page
 
-        for entry in page_items:
-            row = tk.Frame(
-                body,
-                bg=CARD_ITEM_BG,
-                highlightbackground=BORDER_COLOR,
-                highlightthickness=1,
-            )
-            row.pack(fill="x", pady=(0, 6))
-
-            top = tk.Frame(row, bg=CARD_ITEM_BG)
-            top.pack(fill="x", padx=8, pady=(5, 2))
-
-            tk.Label(
-                top,
-                text=format_log_timestamp(entry.timestamp),
-                bg=CARD_ITEM_BG,
-                fg=INK_SECONDARY,
-                font=(self._font_family, 8),
-            ).pack(side="left")
-
-            pain_fg, pain_bg = _pain_colors(entry.pain_scale)
-            tk.Label(
-                top,
-                text=f"Pain {entry.pain_scale}/10",
-                bg=pain_bg,
-                fg=pain_fg,
-                font=(self._font_family, 8, "bold"),
-                padx=6,
-                pady=1,
-            ).pack(side="right")
-
-            tk.Label(
-                row,
-                text=_truncate_note(entry.note),
-                bg=CARD_ITEM_BG,
-                fg=INK_PRIMARY,
-                font=(self._font_family, 9),
-                wraplength=CARD_WIDTH - 48,
-                justify="left",
-                anchor="w",
-            ).pack(fill="x", padx=8, pady=(0, 5))
-
+        # Pack pagination footer with side="bottom" BEFORE body so it is never clipped.
         if total_pages > 1:
             footer = tk.Frame(frame, bg=SURFACE_BG)
-            footer.pack(fill="x", padx=14, pady=(2, 10))
+            footer.pack(side="bottom", fill="x", padx=14, pady=(2, 8))
 
             can_prev = clamped_page > 0
             can_next = clamped_page < total_pages - 1
@@ -618,6 +625,51 @@ class BaymaxOverlayApp:
                 font=(self._font_family, 8, "bold"),
             )
             next_btn.pack(side="right")
+
+        body = tk.Frame(frame, bg=SURFACE_BG)
+        body.pack(fill="both", expand=True, padx=14)
+
+        for entry in page_items:
+            row = tk.Frame(
+                body,
+                bg=CARD_ITEM_BG,
+                highlightbackground=BORDER_COLOR,
+                highlightthickness=1,
+            )
+            row.pack(fill="x", pady=(0, 4))
+
+            top = tk.Frame(row, bg=CARD_ITEM_BG)
+            top.pack(fill="x", padx=8, pady=(3, 1))
+
+            tk.Label(
+                top,
+                text=format_log_timestamp(entry.timestamp),
+                bg=CARD_ITEM_BG,
+                fg=INK_SECONDARY,
+                font=(self._font_family, 8),
+            ).pack(side="left")
+
+            pain_fg, pain_bg = _pain_colors(entry.pain_scale)
+            tk.Label(
+                top,
+                text=f"Pain {entry.pain_scale}/10",
+                bg=pain_bg,
+                fg=pain_fg,
+                font=(self._font_family, 8, "bold"),
+                padx=6,
+                pady=0,
+            ).pack(side="right")
+
+            tk.Label(
+                row,
+                text=_truncate_note(entry.note, max_chars=56),
+                bg=CARD_ITEM_BG,
+                fg=INK_PRIMARY,
+                font=(self._font_family, 8),
+                wraplength=CARD_WIDTH - 48,
+                justify="left",
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=(0, 3))
 
     def _sync_window(self, *, force_redraw: bool = False) -> None:
         root = self._root
@@ -772,12 +824,14 @@ def _run_demo(*, edge: str = "right", show_idle: bool = False) -> None:
     def sequence() -> None:
         steps = [
             (0.4, UIEvent(BaymaxState.LISTENING, subtitle="Listening")),
-            (2.0, UIEvent(BaymaxState.LOOKING, subtitle="Looking")),
-            (1.6, UIEvent(BaymaxState.THINKING, subtitle="Thinking")),
-            (1.4, UIEvent(BaymaxState.THINKING, subtitle="Loading", health_logs_loading=True)),
+            (1.6, UIEvent(BaymaxState.LOOKING, subtitle="Looking")),
+            (1.4, UIEvent(BaymaxState.THINKING, subtitle="Thinking")),
+            (1.2, UIEvent(BaymaxState.THINKING, subtitle="Loading", health_logs_loading=True)),
             (1.2, UIEvent(BaymaxState.SPEAKING, subtitle="Showing history", health_logs=sample_entries)),
-            (4.5, UIEvent(BaymaxState.IDLE, close_health_logs=True)),
-            (1.0, UIEvent(BaymaxState.ERROR, subtitle="Camera busy")),
+            (3.5, UIEvent(BaymaxState.SPEAKING, subtitle="Empty state", health_logs=())),
+            (2.0, UIEvent(BaymaxState.ERROR, subtitle="Log error", health_logs_error="Unable to read health log.")),
+            (2.0, UIEvent(BaymaxState.IDLE, close_health_logs=True)),
+            (2.6, UIEvent(BaymaxState.ERROR, subtitle="Camera busy")),
             (2.6, UIEvent(BaymaxState.IDLE, shutdown=True)),
         ]
         for delay, event in steps:

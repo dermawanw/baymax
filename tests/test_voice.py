@@ -292,3 +292,73 @@ def test_run_voice_loop_preserves_error_state_without_immediate_idle_overwrite()
     error_idx = next(i for i, ev in enumerate(states_seen) if ev.state is BaymaxState.ERROR)
     # Next event after ConnectionError must be the next LISTENING turn, NOT an immediate IDLE overwrite.
     assert states_seen[error_idx + 1].state is BaymaxState.LISTENING
+
+
+def test_run_voice_loop_handles_vision_error_tool_error_and_ignores_close_when_panel_closed():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    states_seen = []
+    turns_called = []
+
+    orig_emit = ctrl.emit
+
+    def recording_emit(event):
+        states_seen.append(event)
+        orig_emit(event)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    transcripts = iter(
+        [
+            "Close panel.",  # Panel is closed: must go to turn_fn, not close_health_logs
+            "Look at this.",  # Camera fails -> ERROR state
+            "Show my health logs.",  # Tool returns error string -> health_logs_error
+            "Stop your system.",
+        ]
+    )
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            pass
+
+    def fake_turn(
+        history,
+        user_text,
+        *,
+        images=None,
+        system_prompt="",
+        on_tool_call=None,
+        on_tool_result=None,
+    ):
+        turns_called.append(user_text)
+        if "health logs" in user_text.lower() and on_tool_result:
+            on_tool_result("get_recent_health_logs", {}, "Error saat menjalankan: unreadable")
+        return "Done."
+
+    def failing_camera(_camera_index):
+        raise VisionError("camera disconnected")
+
+    args = parse_args(["--manual", "--ui"])
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=args,
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=fake_turn,
+        capture_fn=failing_camera,
+    )
+
+    assert "Close panel." in turns_called
+    assert not any(ev.close_health_logs for ev in states_seen)
+    assert any(ev.state is BaymaxState.ERROR and "Camera" in ev.subtitle for ev in states_seen)
+    assert any(ev.health_logs_error and "unreadable" in ev.health_logs_error for ev in states_seen)
