@@ -1,7 +1,9 @@
 import argparse
+from collections.abc import Callable
 import re
 import time
 from baymax.brain import run_turn
+from baymax.vision import VisionError, capture_webcam_bytes
 from baymax.wake import DEFAULT_THRESHOLD, get_default_wake_model
 
 VOICE_SYSTEM_PROMPT = (
@@ -10,6 +12,10 @@ VOICE_SYSTEM_PROMPT = (
     "You are communicating by voice: you hear the user through a microphone "
     "(transcribed speech) and reply aloud through a speaker, so do not claim "
     "you can only read typed text or cannot hear them. "
+    "VISION RULE: When an image snapshot is attached to a message, you can see it; "
+    "do not claim you cannot see attached images. Describe what you observe cautiously "
+    "without making a clinical diagnosis, and advise seeing a medical professional "
+    "for concerning symptoms or medication checks. "
     "Do not use Markdown, bullet points, asterisks, or emojis. "
     "TOOL RULE: If the user asks to calculate BMI, log a health note or symptom, "
     "or check recent health logs, you MUST immediately call the appropriate tool "
@@ -36,14 +42,62 @@ EXIT_PHRASES = (
 EXACT_EXIT_COMMANDS = frozenset({"exit", "quit", "stop", "goodbye", "bye"})
 EXIT_REPLY = "Shutting down now. Take care."
 
+VISION_PHRASES = (
+    "look at this",
+    "look at my",
+    "take a look",
+    "have a look",
+    "what do you see",
+    "can you see this",
+    "check this out",
+    "scan this",
+    "use your camera",
+    "take a photo",
+    "take a picture",
+)
+VISION_DISABLED_REPLY = (
+    "Vision is disabled right now. Restart voice mode without the no vision option to use the camera."
+)
+VISION_ERROR_REPLY = (
+    "I could not access the camera right now. Please check your webcam and try again."
+)
+
+
+def _normalize_command(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", "", text.lower())).strip()
+
 
 def is_exit_command(text: str) -> bool:
-    normalized = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", "", text.lower())).strip()
+    normalized = _normalize_command(text)
     if not normalized:
         return False
     if normalized in EXACT_EXIT_COMMANDS:
         return True
     return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in EXIT_PHRASES)
+
+
+def is_vision_command(text: str) -> bool:
+    normalized = _normalize_command(text)
+    if not normalized:
+        return False
+    return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in VISION_PHRASES)
+
+
+def resolve_vision_images(
+    user_text: str,
+    *,
+    vision_enabled: bool,
+    camera_index: int = 0,
+    capture_fn: Callable[[int], bytes] = capture_webcam_bytes,
+) -> tuple[list[bytes] | None, str | None]:
+    if not is_vision_command(user_text):
+        return None, None
+    if not vision_enabled:
+        return None, VISION_DISABLED_REPLY
+    try:
+        return [capture_fn(camera_index)], None
+    except VisionError:
+        return None, VISION_ERROR_REPLY
 
 
 def clean_for_speech(text: str) -> str:
@@ -71,6 +125,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--manual",
         action="store_true",
         help="Gunakan Enter untuk mulai bicara (tanpa wake word), tetap dengan Silero VAD auto-stop",
+    )
+    parser.add_argument(
+        "--camera",
+        type=int,
+        default=0,
+        help="Indeks kamera webcam untuk snapshot vision on-demand (default: 0)",
+    )
+    parser.add_argument(
+        "--no-vision",
+        action="store_true",
+        help="Nonaktifkan pengambilan snapshot kamera on-demand pada mode suara",
     )
     return parser.parse_args(argv)
 
@@ -119,9 +184,26 @@ def main(argv: list[str] | None = None) -> None:
                 tts.speak(EXIT_REPLY)
                 break
 
+            images, vision_notice = resolve_vision_images(
+                user_text,
+                vision_enabled=not args.no_vision,
+                camera_index=args.camera,
+            )
+            if vision_notice is not None:
+                print(f"Baymax : {vision_notice}\n")
+                tts.speak(vision_notice)
+                continue
+            if images is not None:
+                print(f"[Vision] Snapshot kamera {args.camera} diambil ({len(images[0])} bytes).")
+
             t1 = time.perf_counter()
             try:
-                reply = run_turn(history, user_text, system_prompt=VOICE_SYSTEM_PROMPT)
+                reply = run_turn(
+                    history,
+                    user_text,
+                    images=images,
+                    system_prompt=VOICE_SYSTEM_PROMPT,
+                )
             except ConnectionError:
                 print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
                 continue
