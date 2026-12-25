@@ -142,6 +142,7 @@ def test_system_prompt_includes_visual_safety_boundary():
     prompt_lower = brain.SYSTEM_PROMPT.lower()
     assert "gambar" in prompt_lower
     assert "diagnosis" in prompt_lower
+    assert "tidak bisa melihat gambar" not in prompt_lower
 
 
 def test_run_turn_with_images_and_tool_call_keeps_images_in_turn_only(monkeypatch):

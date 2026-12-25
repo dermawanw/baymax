@@ -96,6 +96,7 @@ def test_voice_system_prompt_acknowledges_vision_and_safety_boundary():
     prompt_lower = VOICE_SYSTEM_PROMPT.lower()
     assert "image" in prompt_lower or "snapshot" in prompt_lower
     assert "diagnos" in prompt_lower
+    assert "cannot see" not in prompt_lower
 
 
 def test_resolve_vision_images_handles_normal_disabled_and_camera_error(capsys):

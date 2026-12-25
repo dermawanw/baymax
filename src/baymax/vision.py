@@ -5,7 +5,7 @@ from typing import Any
 
 DEFAULT_MAX_DIMENSION = 1024
 DEFAULT_JPEG_QUALITY = 85
-DEFAULT_WARMUP_FRAMES = 5
+DEFAULT_WARMUP_FRAMES = 10
 SUPPORTED_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"})
 
 
