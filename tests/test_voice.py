@@ -1,4 +1,14 @@
-from baymax.voice import VOICE_SYSTEM_PROMPT, clean_for_speech, is_exit_command, parse_args
+from baymax.vision import VisionError
+from baymax.voice import (
+    VISION_DISABLED_REPLY,
+    VISION_ERROR_REPLY,
+    VOICE_SYSTEM_PROMPT,
+    clean_for_speech,
+    is_exit_command,
+    is_vision_command,
+    parse_args,
+    resolve_vision_images,
+)
 
 
 def test_clean_for_speech_strips_markdown_and_normalizes_whitespace():
@@ -47,3 +57,75 @@ def test_is_exit_command_avoids_health_false_positives():
     assert is_exit_command("I quit smoking last week.") is False
     assert is_exit_command("I am not satisfied with my care.") is False
     assert is_exit_command("I can't go to sleep.") is False
+
+
+def test_is_vision_command_matches_explicit_vision_phrases():
+    assert is_vision_command("Baymax, look at this rash.") is True
+    assert is_vision_command("Can you take a look at my wrist?") is True
+    assert is_vision_command("What do you see here?") is True
+    assert is_vision_command("Can you see this medicine bottle?") is True
+    assert is_vision_command("Please use your camera.") is True
+    assert is_vision_command("Take a photo of this.") is True
+
+
+def test_is_vision_command_avoids_casual_speech_false_positives():
+    assert is_vision_command("") is False
+    assert is_vision_command("I see a doctor tomorrow.") is False
+    assert is_vision_command("I feel dizzy when I look up.") is False
+    assert is_vision_command("Check my recent health logs.") is False
+    assert is_vision_command("I looked tired today.") is False
+    assert is_vision_command("Can you take a look at my recent health logs?") is False
+    assert is_vision_command("It hurts to look at my phone screen.") is False
+    assert is_vision_command("Please don't use your camera.") is False
+    assert is_vision_command("Don't look at this right now.") is False
+    assert is_vision_command("Do not take a picture.") is False
+    assert is_vision_command("I don't know what this is, look at this.") is True
+
+
+def test_voice_parse_args_camera_and_no_vision_flags():
+    defaults = parse_args([])
+    assert defaults.camera == 0
+    assert defaults.no_vision is False
+
+    custom = parse_args(["--camera", "2", "--no-vision"])
+    assert custom.camera == 2
+    assert custom.no_vision is True
+
+
+def test_voice_system_prompt_acknowledges_vision_and_safety_boundary():
+    prompt_lower = VOICE_SYSTEM_PROMPT.lower()
+    assert "image" in prompt_lower or "snapshot" in prompt_lower
+    assert "diagnos" in prompt_lower
+
+
+def test_resolve_vision_images_handles_normal_disabled_and_camera_error(capsys):
+    called = []
+
+    def ok_capture(camera_index):
+        called.append(camera_index)
+        return b"\xff\xd8snap"
+
+    assert resolve_vision_images("My head hurts", vision_enabled=True, capture_fn=ok_capture) == (
+        None,
+        None,
+    )
+    assert called == []
+
+    assert resolve_vision_images("Look at this", vision_enabled=False, capture_fn=ok_capture) == (
+        None,
+        VISION_DISABLED_REPLY,
+    )
+    assert called == []
+
+    assert resolve_vision_images(
+        "Look at this", vision_enabled=True, camera_index=2, capture_fn=ok_capture
+    ) == ([b"\xff\xd8snap"], None)
+    assert called == [2]
+
+    def fail_capture(_camera_index):
+        raise VisionError("no webcam available on index 0")
+
+    assert resolve_vision_images(
+        "What do you see?", vision_enabled=True, capture_fn=fail_capture
+    ) == (None, VISION_ERROR_REPLY)
+    assert "no webcam available on index 0" in capsys.readouterr().out

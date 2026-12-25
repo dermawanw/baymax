@@ -19,6 +19,10 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
 - **Phase 2B — Hands-Free Mode (`baymax-voice`)**
   - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).
   - Wake Word (`src/baymax/wake.py`): CPU `openwakeword` listener (auto-uses local `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`; `--threshold 0.45`, `patience=2`, post-turn `1.0s` cooldown) with support for custom `.onnx` wake models.
+- **Phase 3A — On-Demand Vision (`medgemma2:e4b`)**
+  - In-memory Vision Pipeline (`src/baymax/vision.py`): loads local image files or captures a single webcam snapshot (discarding warmup frames and immediately releasing the camera), normalizes EXIF orientation and color mode, resizes longest side to `<= 1024px`, and encodes JPEG bytes in memory without writing photos to disk.
+  - Ephemeral Multimodal Brain (`src/baymax/brain.py`): sends `images` only on the active turn without retaining image bytes in multi-turn `history`, with non-diagnostic visual safety guidance.
+  - CLI & Voice Triggers: `/image <path> [question]` and `/look [question]` in `baymax` CLI (`--camera`), plus explicit spoken English triggers (e.g. *"look at this"*, *"take a look"*, *"what do you see"*) and `--camera` / `--no-vision` flags in `baymax-voice`.
 
 ## Prerequisites
 
@@ -28,16 +32,17 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
 
 ## Setup & Usage
 
-Install all dependencies (core + dev + voice):
+Install all dependencies (core + dev + voice + vision):
 
 ```bash
 uv sync
 ```
 
-Run text CLI mode:
+Run text CLI mode (supports `/image <path> [question]`, `/look [question]`, `/think`, `exit`):
 
 ```bash
 uv run baymax
+uv run baymax --camera 0
 ```
 
 Run hands-free voice mode (auto-uses `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`, threshold `0.45`):
@@ -51,14 +56,18 @@ Optional flags for voice mode:
 ```bash
 uv run baymax-voice --wake data/hey_bay_max.onnx --threshold 0.5
 uv run baymax-voice --manual  # Enter to start speaking, Silero VAD auto-stop
+uv run baymax-voice --camera 0
+uv run baymax-voice --no-vision
 ```
 
-Test individual audio modules:
+Test individual audio and vision modules:
 
 ```bash
 uv run python -m baymax.wake
 uv run python -m baymax.stt
 uv run python -m baymax.tts
+uv run python -m baymax.vision --file path/to/image.jpg
+uv run python -m baymax.vision --camera 0
 ```
 
 ## Testing & CI
@@ -69,7 +78,7 @@ Run unit tests locally:
 uv run pytest -v
 ```
 
-Voice packages (`faster-whisper`, `openwakeword`, `pocket-tts`, `sounddevice`) live under the `voice` dependency group so GitHub Actions stays lightweight without downloading PyTorch/PortAudio:
+Voice (`faster-whisper`, `openwakeword`, `pocket-tts`, `sounddevice`) and vision (`pillow`, `opencv-python-headless`) packages live under separate dependency groups so GitHub Actions stays lightweight without downloading PyTorch/PortAudio/OpenCV:
 
 ```bash
 uv run --no-default-groups --group dev pytest -v
@@ -79,18 +88,21 @@ uv run --no-default-groups --group dev pytest -v
 
 ```text
 src/baymax/
-├── brain.py   # Ollama chat loop + tool dispatch
-├── cli.py     # Phase 1 text CLI
+├── brain.py   # Ollama chat loop + tool dispatch + per-turn vision images
+├── cli.py     # Text CLI with /image, /look, and /think commands
 ├── tools.py   # Deterministic BMI & local JSONL health log tools
+├── vision.py  # In-memory image resize/encode & on-demand webcam snapshot
 ├── vad.py     # Streaming Silero VAD ONNX wrapper & endpoint state machine
 ├── wake.py    # openWakeWord listener & trigger/cooldown gate
 ├── stt.py     # Microphone capture (VAD & PTT) + faster-whisper STT
 ├── tts.py     # Pocket TTS voice cloning + sounddevice playback
-└── voice.py   # Hands-free & manual end-to-end voice loop
+└── voice.py   # Hands-free & manual voice loop with on-demand vision triggers
 tests/
 ├── test_brain.py
+├── test_cli.py
 ├── test_tools.py
 ├── test_vad.py
+├── test_vision.py
 ├── test_voice.py
 └── test_wake.py
 ```

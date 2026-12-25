@@ -1,3 +1,6 @@
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 from ollama import chat
 from baymax.tools import TOOL_REGISTRY
 
@@ -9,6 +12,10 @@ SYSTEM_PROMPT = (
     "atau melihat riwayat catatan kesehatan, kamu WAJIB langsung memanggil tool yang tersedia "
     "(calculate_bmi, log_health_note, atau get_recent_health_logs) sebelum menjawab. "
     "Jangan mengklaim sudah atau akan mencatat jika tool belum dieksekusi. "
+    "ATURAN VISUAL: Jika pengguna melampirkan gambar, kamu dapat melihat gambar tersebut; "
+    "jangan mengklaim tidak bisa melihat gambar. Deskripsikan hal yang terlihat secara hati-hati "
+    "dan objektif tanpa memberikan diagnosis klinis, serta sarankan pemeriksaan tenaga medis "
+    "atau apoteker untuk gejala yang mengkhawatirkan maupun verifikasi obat. "
     "Kamu bukan dokter dan tidak memberikan diagnosis klinis; sarankan konsultasi tenaga medis "
     "jika ada gejala serius."
 )
@@ -18,12 +25,16 @@ def run_turn(
     history: list[dict],
     user_text: str,
     *,
+    images: Sequence[bytes | Path | str] | None = None,
     think: bool = False,
     max_rounds: int = 5,
     system_prompt: str = SYSTEM_PROMPT,
 ) -> str:
-    messages = [{"role": "system", "content": system_prompt}, *history]
-    messages.append({"role": "user", "content": user_text})
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *history]
+    user_message: dict[str, Any] = {"role": "user", "content": user_text}
+    if images:
+        user_message["images"] = list(images)
+    messages.append(user_message)
 
     final_reply = ""
     for _ in range(max_rounds):
