@@ -71,6 +71,12 @@ def test_is_vision_command_matches_explicit_vision_phrases():
     assert is_vision_command("Can you take a look at my wrist?") is True
     assert is_vision_command("What do you see here?") is True
     assert is_vision_command("Can you see this medicine bottle?") is True
+    assert is_vision_command("Can you see me?") is True
+    assert is_vision_command("Do you see me?") is True
+    assert is_vision_command("And now what you see.") is True
+    assert is_vision_command("What can you see?") is True
+    assert is_vision_command("Look again.") is True
+    assert is_vision_command("Take another look.") is True
     assert is_vision_command("Please use your camera.") is True
     assert is_vision_command("Take a photo of this.") is True
 
@@ -142,10 +148,19 @@ def test_resolve_vision_images_handles_normal_disabled_and_camera_error(capsys):
 def test_is_close_panel_command_matches_explicit_phrases_and_avoids_false_positives():
     assert is_close_panel_command("Close health logs.") is True
     assert is_close_panel_command("Please hide my health history.") is True
+    assert is_close_panel_command("Close the health logs.") is True
+    assert is_close_panel_command("Hide the health history.") is True
     assert is_close_panel_command("Hide the panel.") is True
     assert is_close_panel_command("Close panel") is True
+    assert is_close_panel_command("Close logs.") is True
+    assert is_close_panel_command("Hide history.") is True
+    assert is_close_panel_command("Close it.") is True
+    assert is_close_panel_command("Hide it.") is True
+    assert is_close_panel_command("Dismiss.") is True
 
     assert is_close_panel_command("") is False
+    assert is_close_panel_command("Don't close it.") is False
+    assert is_close_panel_command("Please don't hide the panel.") is False
     assert is_close_panel_command("I feel dizzy when I close my eyes.") is False
     assert is_close_panel_command("Show my health logs.") is False
 

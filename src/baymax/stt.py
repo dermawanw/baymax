@@ -8,7 +8,11 @@ from baymax.vad import FRAME_SAMPLES, SAMPLE_RATE, SileroVAD, SpeechEndpointDete
 
 INITIAL_PROMPT = (
     "Hello Baymax. Log a health note, pain scale 1 to 10, "
-    "calculate my BMI, weight in kilograms, height in centimeters."
+    "calculate my BMI, weight in kilograms, height in centimeters. "
+    "Show my recent health logs, health history, close health logs, "
+    "hide health history, close panel, dismiss. "
+    "Look at this, what do you see, can you see me, look again. "
+    "Stop your system, I am satisfied with my care."
 )
 
 
