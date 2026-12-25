@@ -74,6 +74,12 @@ def test_is_vision_command_avoids_casual_speech_false_positives():
     assert is_vision_command("I feel dizzy when I look up.") is False
     assert is_vision_command("Check my recent health logs.") is False
     assert is_vision_command("I looked tired today.") is False
+    assert is_vision_command("Can you take a look at my recent health logs?") is False
+    assert is_vision_command("It hurts to look at my phone screen.") is False
+    assert is_vision_command("Please don't use your camera.") is False
+    assert is_vision_command("Don't look at this right now.") is False
+    assert is_vision_command("Do not take a picture.") is False
+    assert is_vision_command("I don't know what this is, look at this.") is True
 
 
 def test_voice_parse_args_camera_and_no_vision_flags():
@@ -92,7 +98,7 @@ def test_voice_system_prompt_acknowledges_vision_and_safety_boundary():
     assert "diagnos" in prompt_lower
 
 
-def test_resolve_vision_images_handles_normal_disabled_and_camera_error():
+def test_resolve_vision_images_handles_normal_disabled_and_camera_error(capsys):
     called = []
 
     def ok_capture(camera_index):
@@ -117,8 +123,9 @@ def test_resolve_vision_images_handles_normal_disabled_and_camera_error():
     assert called == [2]
 
     def fail_capture(_camera_index):
-        raise VisionError("no webcam")
+        raise VisionError("no webcam available on index 0")
 
     assert resolve_vision_images(
         "What do you see?", vision_enabled=True, capture_fn=fail_capture
     ) == (None, VISION_ERROR_REPLY)
+    assert "no webcam available on index 0" in capsys.readouterr().out

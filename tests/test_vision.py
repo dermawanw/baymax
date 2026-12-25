@@ -124,3 +124,46 @@ def test_capture_webcam_bytes_always_releases_on_open_or_read_failure():
     with pytest.raises(VisionError):
         capture_webcam_bytes(warmup_frames=0, capture_factory=lambda _: crashing_cap)
     assert crashing_cap.released is True
+
+
+def test_load_image_bytes_composites_alpha_modes_over_white(tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+
+    transparent_rgba = tmp_path / "transparent.png"
+    Image.new("RGBA", (20, 20), (255, 0, 0, 0)).save(transparent_rgba, format="PNG")
+    with Image.open(BytesIO(load_image_bytes(transparent_rgba))) as decoded:
+        r, g, b = decoded.getpixel((10, 10))
+        assert (r, g, b) > (240, 240, 240)
+
+    la_path = tmp_path / "gray_alpha.png"
+    Image.new("LA", (20, 20), (0, 0)).save(la_path, format="PNG")
+    with Image.open(BytesIO(load_image_bytes(la_path))) as decoded:
+        assert decoded.mode == "RGB"
+        assert decoded.getpixel((10, 10)) > (240, 240, 240)
+
+    palette_path = tmp_path / "palette_alpha.png"
+    p_img = Image.new("P", (20, 20), 0)
+    p_img.putpalette([255, 0, 0] + [0, 0, 0] * 255)
+    p_img.save(palette_path, format="PNG", transparency=0)
+    with Image.open(BytesIO(load_image_bytes(palette_path))) as decoded:
+        assert decoded.mode == "RGB"
+        assert decoded.getpixel((10, 10)) > (240, 240, 240)
+
+
+def test_capture_webcam_bytes_default_bgr_encoder_swaps_to_rgb():
+    Image = pytest.importorskip("PIL.Image")
+    np = pytest.importorskip("numpy")
+
+    # Pure blue in OpenCV BGR order: (B=255, G=0, R=0)
+    bgr_frame = np.zeros((32, 32, 3), dtype=np.uint8)
+    bgr_frame[:, :, 0] = 255
+    cap = _FakeCapture(opened=True, frames=[(True, bgr_frame)])
+
+    jpeg_bytes = capture_webcam_bytes(
+        warmup_frames=0,
+        capture_factory=lambda _: cap,
+    )
+    with Image.open(BytesIO(jpeg_bytes)) as decoded:
+        r, g, b = decoded.getpixel((16, 16))
+        assert r < 30 and g < 30 and b > 220
+    assert cap.released is True

@@ -74,3 +74,47 @@ def test_cli_main_sends_images_and_recovers_from_vision_errors(monkeypatch, caps
         ("lihat tangan saya", [b"cam-bytes"], False),
     ]
     assert "kamera tidak tersedia" in capsys.readouterr().out
+
+
+def test_parse_cli_command_edge_cases_quotes_and_prefixes():
+    assert cli.parse_cli_command(r"/image 'C:\My Pics\a.jpg' cek ini") == (
+        "image",
+        r"C:\My Pics\a.jpg",
+        "cek ini",
+    )
+    assert cli.parse_cli_command("/images foo.jpg") == ("chat", None, "/images foo.jpg")
+    assert cli.parse_cli_command("/looking around") == ("chat", None, "/looking around")
+
+    for bad_cmd in ['/image "C:\\unclosed.jpg', '/image ""', '/image "   "']:
+        with pytest.raises(ValueError):
+            cli.parse_cli_command(bad_cmd)
+
+
+def test_cli_main_recovers_from_file_not_found_and_value_error(monkeypatch, capsys):
+    inputs = iter([
+        "/image",
+        "/image missing.jpg cek",
+        "Halo",
+        "exit",
+    ])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+
+    def missing_loader(path):
+        raise FileNotFoundError(f"File gambar tidak ditemukan: {path}")
+
+    monkeypatch.setattr(cli, "load_image_bytes", missing_loader)
+
+    turns = []
+
+    def fake_run_turn(history, user_text, *, think=False, images=None):
+        turns.append((user_text, images))
+        return "Halo juga."
+
+    monkeypatch.setattr(cli, "run_turn", fake_run_turn)
+
+    cli.main([])
+
+    assert turns == [("Halo", None)]
+    out = capsys.readouterr().out
+    assert "Format: /image" in out
+    assert "missing.jpg" in out

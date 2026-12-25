@@ -61,6 +61,14 @@ VISION_DISABLED_REPLY = (
 VISION_ERROR_REPLY = (
     "I could not access the camera right now. Please check your webcam and try again."
 )
+_VISION_NEGATION_RE = re.compile(
+    r"(?:^|\s)(?:dont|do not|never|not|stop|cant|cannot)(?:\s+\w+){0,2}\s*$"
+)
+_NON_VISUAL_LOOK_RE = re.compile(
+    r"\b(?:look at|take a look at|have a look at)\s+"
+    r"(?:my\s+|the\s+|our\s+|your\s+)?(?:recent\s+|latest\s+|previous\s+|health\s+)*"
+    r"(?:logs?|notes?|history|records?|bmi|screen|phone|laptop|computer|monitor|calendar|schedule|sleep|diet)\b"
+)
 
 
 def _normalize_command(text: str) -> str:
@@ -78,9 +86,13 @@ def is_exit_command(text: str) -> bool:
 
 def is_vision_command(text: str) -> bool:
     normalized = _normalize_command(text)
-    if not normalized:
+    if not normalized or _NON_VISUAL_LOOK_RE.search(normalized):
         return False
-    return any(re.search(rf"\b{re.escape(phrase)}\b", normalized) for phrase in VISION_PHRASES)
+    for phrase in VISION_PHRASES:
+        for match in re.finditer(rf"\b{re.escape(phrase)}\b", normalized):
+            if not _VISION_NEGATION_RE.search(normalized[: match.start()]):
+                return True
+    return False
 
 
 def resolve_vision_images(
@@ -96,7 +108,8 @@ def resolve_vision_images(
         return None, VISION_DISABLED_REPLY
     try:
         return [capture_fn(camera_index)], None
-    except VisionError:
+    except VisionError as exc:
+        print(f"[Vision Error] {exc}")
         return None, VISION_ERROR_REPLY
 
 

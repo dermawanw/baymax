@@ -142,3 +142,33 @@ def test_system_prompt_includes_visual_safety_boundary():
     prompt_lower = brain.SYSTEM_PROMPT.lower()
     assert "gambar" in prompt_lower
     assert "diagnosis" in prompt_lower
+
+
+def test_run_turn_with_images_and_tool_call_keeps_images_in_turn_only(monkeypatch):
+    captured_messages = []
+    responses = iter(
+        [
+            _fake_response(
+                tool_calls=[
+                    _fake_tool_call("log_health_note", {"note": "ruam ringan di lengan", "pain_scale": 2})
+                ]
+            ),
+            _fake_response("Catatan keluhan sudah disimpan. Sebaiknya periksa ke dokter."),
+        ]
+    )
+
+    def fake_chat(**kwargs):
+        captured_messages.append([dict(m) for m in kwargs["messages"]])
+        return next(responses)
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+    monkeypatch.setitem(brain.TOOL_REGISTRY, "log_health_note", lambda **kwargs: '{"status": "saved"}')
+
+    history: list[dict] = []
+    reply = brain.run_turn(history, "Catat ruam di foto ini", images=[b"\xff\xd8rash"])
+
+    assert "disimpan" in reply
+    assert len(captured_messages) == 2
+    assert captured_messages[0][1]["images"] == [b"\xff\xd8rash"]
+    assert captured_messages[1][1]["images"] == [b"\xff\xd8rash"]
+    assert "images" not in history[0]
