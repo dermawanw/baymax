@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any
 import warnings
@@ -15,8 +16,21 @@ DEFAULT_ID_PROMPT_SECONDS = 10.0
 DEFAULT_ID_SPEED = 0.85
 DEFAULT_ID_SENTENCE_PAUSE_S = 0.35
 
+DEFAULT_ID_F5_REPO = "Eempostor/F5-TTS-INDO-FINETUNE-V2"
+DEFAULT_ID_F5_CKPT = "f5_tts_indo_v2.pt"
+DEFAULT_ID_F5_VOCAB = "vocab.txt"
+DEFAULT_ID_F5_NFE = 16
+DEFAULT_ID_F5_SPEED = 0.95
+DEFAULT_ID_SLICE_START_S = 22.35
+DEFAULT_ID_SLICE_END_S = 31.55
+DEFAULT_ID_REF_TEXT = (
+    "Untuk membantu pemulihan, saya menyarankan Anda beristirahat sejenak. "
+    "Minum air putih yang cukup, dan berkonsultasi dengan tenaga medis, jika gejala memburuk."
+)
+
 _TOKEN_RE = re.compile(r"[a-zA-Z']+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[^\s])")
+_TORCHAUDIO_PATCHED = False
 
 _ID_MARKERS = frozenset(
     {
@@ -209,17 +223,10 @@ def detect_speech_language(text: str) -> str:
     return "en"
 
 
-def load_audio_prompt_tensor(
-    voice_path: Path,
-    target_sample_rate: int,
-    *,
-    truncate: bool = True,
-    max_seconds: float = 30.0,
-):
-    """Read PCM16/PCM32/uint8/IEEE-float32 WAV into a mono float32 [1, N] torch.Tensor."""
+def _read_wav_mono_float32(voice_path: Path):
+    """Read PCM16/PCM32/uint8/IEEE-float32 WAV into (sample_rate, mono float32 ndarray)."""
     import numpy as np
     from scipy.io import wavfile
-    import torch
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -238,7 +245,21 @@ def load_audio_prompt_tensor(
     if samples.ndim > 1:
         samples = samples.mean(axis=1)
     samples = np.clip(samples, -1.0, 1.0).astype(np.float32, copy=False)
+    return int(sr), samples
 
+
+def load_audio_prompt_tensor(
+    voice_path: Path,
+    target_sample_rate: int,
+    *,
+    truncate: bool = True,
+    max_seconds: float = 30.0,
+):
+    """Read WAV into a mono float32 [1, N] torch.Tensor resampled to target_sample_rate."""
+    import numpy as np
+    import torch
+
+    sr, samples = _read_wav_mono_float32(voice_path)
     if truncate and sr > 0:
         max_samples = int(max_seconds * sr)
         if samples.shape[0] > max_samples:
@@ -250,6 +271,127 @@ def load_audio_prompt_tensor(
 
         tensor = convert_audio(tensor, int(sr), int(target_sample_rate), 1)
     return tensor
+
+
+def prepare_f5_reference_clip(
+    voice_path: Path,
+    out_path: Path,
+    *,
+    ref_text: str | None = None,
+) -> tuple[Path, str]:
+    """Prepare a clean 8-12s PCM16 WAV reference clip and matching transcript for F5-TTS."""
+    import numpy as np
+    from scipy.io import wavfile
+
+    voice_path = Path(voice_path)
+    out_path = Path(out_path)
+    sr, samples = _read_wav_mono_float32(voice_path)
+    duration_s = len(samples) / sr if sr > 0 else 0.0
+
+    resolved_text = (ref_text or "").strip()
+    if not resolved_text:
+        companion_txt = voice_path.with_name(f"{voice_path.stem}_ref.txt")
+        if companion_txt.exists():
+            resolved_text = companion_txt.read_text(encoding="utf-8").strip()
+
+    if duration_s > 15.0:
+        if not resolved_text and duration_s >= DEFAULT_ID_SLICE_END_S:
+            seg = samples[
+                int(sr * DEFAULT_ID_SLICE_START_S) : int(sr * DEFAULT_ID_SLICE_END_S)
+            ]
+            resolved_text = DEFAULT_ID_REF_TEXT
+        else:
+            seg = samples[: int(sr * 10.0)]
+    else:
+        seg = samples
+
+    # Trim outer near-silence margins cleanly while preserving natural lead/tail room.
+    active = np.where(np.abs(seg) > 0.015)[0]
+    if active.size > 0:
+        start_i = max(0, int(active[0]) - int(sr * 0.06))
+        end_i = min(len(seg), int(active[-1]) + int(sr * 0.12))
+        seg = seg[start_i:end_i]
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    pcm16 = np.clip(seg * 32767.0, -32768.0, 32767.0).astype(np.int16)
+    wavfile.write(str(out_path), sr, pcm16)
+    return out_path, resolved_text
+
+
+def _ensure_soundfile_torchaudio_loader() -> None:
+    """Bypass torchaudio 2.11 libtorchcodec DLL lookup on Windows by routing load via soundfile."""
+    global _TORCHAUDIO_PATCHED
+    if _TORCHAUDIO_PATCHED:
+        return
+    import soundfile as sf
+    import torch
+    import torchaudio
+
+    def _sf_load(uri: Any, *args: Any, **kwargs: Any):
+        data, sr_in = sf.read(str(uri), dtype="float32", always_2d=True)
+        return torch.from_numpy(data.T.copy()), int(sr_in)
+
+    torchaudio.load = _sf_load
+    _TORCHAUDIO_PATCHED = True
+
+
+class F5IndonesianBackend:
+    """High-fidelity zero-shot Indonesian voice cloning via F5-TTS Indonesian V2 on CUDA."""
+
+    def __init__(
+        self,
+        voice_path: Path,
+        *,
+        repo_id: str = DEFAULT_ID_F5_REPO,
+        ckpt_filename: str = DEFAULT_ID_F5_CKPT,
+        vocab_filename: str = DEFAULT_ID_F5_VOCAB,
+        ref_text: str | None = None,
+        nfe_step: int = DEFAULT_ID_F5_NFE,
+        speed: float = DEFAULT_ID_F5_SPEED,
+        device: str | None = None,
+    ) -> None:
+        from huggingface_hub import hf_hub_download
+        import torch
+
+        _ensure_soundfile_torchaudio_loader()
+        from f5_tts.api import F5TTS
+
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.nfe_step = int(nfe_step)
+        self.speed = float(speed)
+        self._lock = threading.Lock()
+
+        ref_cache_path = Path(voice_path).with_name(f".{Path(voice_path).stem}_f5_ref.wav")
+        self.ref_wav_path, self.ref_text = prepare_f5_reference_clip(
+            Path(voice_path), ref_cache_path, ref_text=ref_text
+        )
+
+        ckpt_path = hf_hub_download(repo_id, ckpt_filename)
+        vocab_path = hf_hub_download(repo_id, vocab_filename)
+        self._f5 = F5TTS(
+            model="F5TTS_v1_Base",
+            ckpt_file=ckpt_path,
+            vocab_file=vocab_path,
+            device=self.device,
+        )
+        self.sample_rate = 24000
+
+    def synthesize(self, text: str) -> tuple[Any, int]:
+        import numpy as np
+        import torch
+
+        with self._lock:
+            wav_out, sr, _ = self._f5.infer(
+                ref_file=str(self.ref_wav_path),
+                ref_text=self.ref_text,
+                gen_text=text,
+                nfe_step=self.nfe_step,
+                speed=self.speed,
+            )
+            if self.device == "cuda":
+                torch.cuda.empty_cache()
+        self.sample_rate = int(sr)
+        return np.ascontiguousarray(np.asarray(wav_out, dtype=np.float32)), int(sr)
 
 
 def split_speech_sentences(text: str) -> list[str]:
@@ -314,7 +456,7 @@ def _default_play(audio_np: Any, sample_rate: int) -> None:
 
 
 class BaymaxTTS:
-    """Bilingual local CPU voice-cloning TTS using Pocket TTS (English + Indonesian)."""
+    """Bilingual local voice-cloning TTS (English Pocket TTS + Indonesian F5-TTS V2 GPU)."""
 
     def __init__(
         self,
@@ -322,6 +464,8 @@ class BaymaxTTS:
         *,
         id_voice_path: Path | None = DEFAULT_ID_VOICE,
         id_config: str = DEFAULT_ID_CONFIG,
+        id_backend: str = "auto",
+        id_ref_text: str | None = None,
         id_speed: float = DEFAULT_ID_SPEED,
         id_sentence_pause_s: float = DEFAULT_ID_SENTENCE_PAUSE_S,
         quantize: bool = False,
@@ -341,6 +485,7 @@ class BaymaxTTS:
         en_prompt = load_audio_prompt_tensor(voice_path, self.sample_rate, truncate=True)
         self.voice_state = self.model.get_state_for_audio_prompt(en_prompt)
 
+        self.id_f5: Any = None
         self.id_model: Any = None
         self.id_voice_state: Any = None
         self.id_sample_rate: int = self.sample_rate
@@ -348,40 +493,100 @@ class BaymaxTTS:
         if id_voice_path is not None:
             id_path = Path(id_voice_path)
             if id_path.exists():
-                try:
-                    self.id_model = TTSModel.load_model(
-                        config=id_config,
-                        eos_threshold=DEFAULT_ID_EOS_THRESHOLD,
-                        quantize=quantize,
-                    )
-                    self.id_sample_rate = int(self.id_model.sample_rate)
-                    # Keep prompt <= 10s so Mimi's 250-frame (20s) context window never overflows.
-                    id_prompt = load_audio_prompt_tensor(
-                        id_path,
-                        self.id_sample_rate,
-                        truncate=True,
-                        max_seconds=DEFAULT_ID_PROMPT_SECONDS,
-                    )
-                    self.id_voice_state = self.id_model.get_state_for_audio_prompt(id_prompt)
-                    print(f"[TTS] Suara Indonesia aktif ({id_path.name}).")
-                except Exception as exc:
-                    print(
-                        f"[TTS Warning] Gagal memuat model suara Indonesia ({exc}); "
-                        "kembali ke model Inggris."
-                    )
-                    self.id_model = None
-                    self.id_voice_state = None
+                self._init_indonesian_backend(
+                    id_path,
+                    id_backend=id_backend,
+                    id_config=id_config,
+                    id_ref_text=id_ref_text,
+                    quantize=quantize,
+                )
+
+    def _init_indonesian_backend(
+        self,
+        id_path: Path,
+        *,
+        id_backend: str,
+        id_config: str,
+        id_ref_text: str | None,
+        quantize: bool,
+    ) -> None:
+        backend_choice = (id_backend or "auto").strip().lower()
+        use_f5 = backend_choice == "f5-tts"
+        if backend_choice == "auto":
+            try:
+                import f5_tts  # noqa: F401
+                import torch
+
+                use_f5 = bool(torch.cuda.is_available())
+            except ImportError:
+                use_f5 = False
+
+        if use_f5:
+            try:
+                self.id_f5 = F5IndonesianBackend(id_path, ref_text=id_ref_text)
+                self.id_sample_rate = int(self.id_f5.sample_rate)
+                print(
+                    f"[TTS] Suara Indonesia aktif: F5-TTS V2 ({self.id_f5.device}, {id_path.name})."
+                )
+                return
+            except Exception as exc:
+                print(
+                    f"[TTS Warning] Gagal memuat F5-TTS Indonesia ({exc}); "
+                    "mencoba fallback Pocket TTS Indonesia."
+                )
+                self.id_f5 = None
+
+        try:
+            from pocket_tts import TTSModel
+
+            self.id_model = TTSModel.load_model(
+                config=id_config,
+                eos_threshold=DEFAULT_ID_EOS_THRESHOLD,
+                quantize=quantize,
+            )
+            self.id_sample_rate = int(self.id_model.sample_rate)
+            id_prompt = load_audio_prompt_tensor(
+                id_path,
+                self.id_sample_rate,
+                truncate=True,
+                max_seconds=DEFAULT_ID_PROMPT_SECONDS,
+            )
+            self.id_voice_state = self.id_model.get_state_for_audio_prompt(id_prompt)
+            print(f"[TTS] Suara Indonesia aktif: Pocket TTS CPU ({id_path.name}).")
+        except Exception as exc:
+            print(
+                f"[TTS Warning] Gagal memuat model suara Indonesia ({exc}); "
+                "kembali ke model Inggris."
+            )
+            self.id_model = None
+            self.id_voice_state = None
 
     @property
     def has_indonesian(self) -> bool:
-        return self.id_model is not None and self.id_voice_state is not None
+        return getattr(self, "id_f5", None) is not None or (
+            self.id_model is not None and self.id_voice_state is not None
+        )
+
+    @property
+    def id_backend_name(self) -> str:
+        if getattr(self, "id_f5", None) is not None:
+            return "f5-tts"
+        if self.id_model is not None and self.id_voice_state is not None:
+            return "pocket-tts"
+        return "none"
 
     def speak(self, text: str, *, language: str | None = None) -> None:
-        cleaned = (text or "").strip()
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
         if not cleaned:
             return
         lang = language or detect_speech_language(cleaned)
         if lang == "id" and self.has_indonesian:
+            if getattr(self, "id_f5", None) is not None:
+                gen_text = cleaned if cleaned[-1] in ".!?" else f"{cleaned}."
+                audio_np, sr = self.id_f5.synthesize(gen_text)
+                self._play_fn(audio_np, sr)
+                return
+
             id_speed = float(getattr(self, "id_speed", 1.0))
             pause_s = max(0.0, float(getattr(self, "id_sentence_pause_s", 0.0)))
             if pause_s > 0.0 or abs(id_speed - 1.0) > 1e-3:
@@ -414,7 +619,10 @@ class BaymaxTTS:
 if __name__ == "__main__":
     t0 = time.perf_counter()
     tts = BaymaxTTS()
-    print(f"Load model + voice state: {time.perf_counter() - t0:.2f}s (ID={tts.has_indonesian})")
+    print(
+        f"Load model + voice state: {time.perf_counter() - t0:.2f}s "
+        f"(ID={tts.has_indonesian}, backend={tts.id_backend_name})"
+    )
 
     t1 = time.perf_counter()
     tts.speak("Hello. I am Baymax, your personal healthcare companion.")
@@ -422,5 +630,8 @@ if __name__ == "__main__":
 
     if tts.has_indonesian:
         t2 = time.perf_counter()
-        tts.speak("Halo. Saya Baymax, pendamping kesehatan pribadi Anda.")
+        tts.speak(
+            "Halo. Saya Baymax, pendamping kesehatan pribadi Anda. "
+            "Kurang tidur dapat memicu pusing ringan, sebaiknya konsultasikan ke dokter jika gejala berlanjut."
+        )
         print(f"ID generate + play: {time.perf_counter() - t2:.2f}s")

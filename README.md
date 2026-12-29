@@ -14,7 +14,7 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
     - `get_recent_health_logs(limit)`
 - **Phase 2A - Voice Pipeline (`faster-whisper` + `pocket-tts`)**
   - Speech-to-Text (`src/baymax/stt.py`): multilingual `faster-whisper` (`small`, `int8` on CPU, `language=None` auto-detect Indonesian & English) with bilingual `initial_prompt`.
-  - Text-to-Speech (`src/baymax/tts.py`): bilingual CPU voice cloning with `pocket-tts` (auto-routes English replies to `data/voice_ref.wav` and Indonesian replies to `anak10thn/pocket-tts-indonesian` + `data/baymax_indo.wav` when present, supporting PCM16 and IEEE float32 WAV clips).
+  - Text-to-Speech (`src/baymax/tts.py`): bilingual local voice cloning (auto-routes English replies to CPU `pocket-tts` + `data/voice_ref.wav` and Indonesian replies to high-fidelity GPU `Eempostor/F5-TTS-INDO-FINETUNE-V2` + `data/baymax_indo.wav` when CUDA is available, falling back cleanly on CPU-only machines).
   - Spoken response loop (`src/baymax/voice.py`): sends transcripts to the shared agentic `BaymaxSession`, strips Markdown (`clean_for_speech`), and plays audio back.
 - **Phase 2B - Hands-Free Mode (`baymax-voice`)**
   - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).

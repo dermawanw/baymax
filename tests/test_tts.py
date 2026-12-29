@@ -136,3 +136,93 @@ def test_time_stretch_audio_and_indonesian_calm_pacing():
     slower = time_stretch_audio(tone, sr, speed=DEFAULT_ID_SPEED)
     assert np.isfinite(slower).all()
     assert len(slower) > int(len(tone) * 1.10)
+
+
+def test_prepare_f5_reference_clip_slices_long_float32_wav_and_preserves_short_wav(tmp_path):
+    np = pytest.importorskip("numpy")
+    scipy_wav = pytest.importorskip("scipy.io.wavfile")
+    import wave
+    from baymax.tts import DEFAULT_ID_F5_REPO, DEFAULT_ID_REF_TEXT, prepare_f5_reference_clip
+
+    assert DEFAULT_ID_F5_REPO == "Eempostor/F5-TTS-INDO-FINETUNE-V2"
+    assert "pemulihan" in DEFAULT_ID_REF_TEXT.lower()
+
+    # Long 35s float32 WAV -> sliced cleanly to 22.35s..31.55s PCM16 WAV (~9.2s)
+    sr = 24000
+    long_wav = tmp_path / "baymax_indo.wav"
+    long_samples = (0.2 * np.sin(2.0 * np.pi * 200.0 * np.arange(sr * 35, dtype=np.float32) / sr)).astype(
+        np.float32
+    )
+    scipy_wav.write(str(long_wav), sr, long_samples)
+
+    out_long = tmp_path / "ref_long.wav"
+    ref_path, ref_text = prepare_f5_reference_clip(long_wav, out_long)
+    assert ref_path == out_long
+    assert ref_text == DEFAULT_ID_REF_TEXT
+    with wave.open(str(ref_path), "rb") as wf:
+        dur = wf.getnframes() / wf.getframerate()
+        assert wf.getsampwidth() == 2
+        assert 8.0 <= dur <= 10.5
+
+    # Short 6s WAV with companion .txt transcript -> preserved whole and loads custom ref_text
+    short_wav = tmp_path / "custom.wav"
+    (tmp_path / "custom_ref.txt").write_text("Halo ini tes suara kustom.", encoding="utf-8")
+    scipy_wav.write(str(short_wav), sr, long_samples[: sr * 6])
+
+    out_short = tmp_path / "ref_short.wav"
+    ref_path2, ref_text2 = prepare_f5_reference_clip(short_wav, out_short)
+    assert ref_path2 == out_short
+    assert ref_text2 == "Halo ini tes suara kustom."
+    with wave.open(str(ref_path2), "rb") as wf:
+        dur2 = wf.getnframes() / wf.getframerate()
+        assert 5.5 <= dur2 <= 6.2
+
+
+def test_baymax_tts_routes_indonesian_to_f5_backend_with_terminal_punctuation():
+    played = []
+    f5_calls = []
+
+    class _FakeF5Backend:
+        sample_rate = 24000
+
+        def synthesize(self, text: str):
+            f5_calls.append(text)
+            return f"f5:{text}", 24000
+
+    class _FakeEnAudio:
+        def __init__(self, tag: str):
+            self.tag = tag
+
+        def numpy(self):
+            return self.tag
+
+    class _FakeEnModel:
+        def __init__(self):
+            self.calls = []
+
+        def generate_audio(self, state, text):
+            self.calls.append((state, text))
+            return _FakeEnAudio(f"en:{text}")
+
+    tts = BaymaxTTS.__new__(BaymaxTTS)
+    tts.model = _FakeEnModel()
+    tts.voice_state = "en_state"
+    tts.sample_rate = 24000
+    tts.id_f5 = _FakeF5Backend()
+    tts.id_model = None
+    tts.id_voice_state = None
+    tts.id_sample_rate = 24000
+    tts._play_fn = lambda audio, sr: played.append((audio, sr))
+
+    assert tts.has_indonesian is True
+    assert tts.id_backend_name == "f5-tts"
+
+    tts.speak("Halo, saya Baymax, pendamping kesehatan pribadi Anda")
+    tts.speak("Hello. I am Baymax.")
+
+    assert f5_calls == ["Halo, saya Baymax, pendamping kesehatan pribadi Anda."]
+    assert tts.model.calls == [("en_state", "Hello. I am Baymax.")]
+    assert played == [
+        ("f5:Halo, saya Baymax, pendamping kesehatan pribadi Anda.", 24000),
+        ("en:Hello. I am Baymax.", 24000),
+    ]

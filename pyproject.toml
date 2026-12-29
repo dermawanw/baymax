@@ -37,6 +37,25 @@ vision = [
 ui3d = [
     "pywebview>=5.3",
 ]
+tts-id = [
+    "f5-tts>=1.1.0",
+    "soundfile>=0.12.1",
+    "torch>=2.6,<2.12",
+    "torchaudio>=2.6,<2.12",
+]
 
 [tool.uv]
-default-groups = ["dev", "voice", "vision", "ui3d"]
+default-groups = ["dev", "voice", "vision", "ui3d", "tts-id"]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu126", marker = "sys_platform == 'win32'" },
+]
+torchaudio = [
+    { index = "pytorch-cu126", marker = "sys_platform == 'win32'" },
+]
