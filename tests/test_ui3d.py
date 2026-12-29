@@ -97,6 +97,7 @@ def test_sync_cycle_and_debounce_prevent_recursive_os_event_loops():
     class _FakeWindow:
         def evaluate_js(self, script: str):
             calls.append(("js", script))
+            return True
 
         def restore(self):
             calls.append(("restore", None))
@@ -114,7 +115,7 @@ def test_sync_cycle_and_debounce_prevent_recursive_os_event_loops():
         def destroy(self):
             calls.append(("destroy", None))
 
-    app = Baymax3DWindowApp(ctrl, raise_fn=lambda _t: None, minimize_win_fn=lambda _t: None)
+    app = Baymax3DWindowApp(ctrl, raise_fn=lambda _w, _t: None, minimize_win_fn=lambda _w, _t: None)
     win = _FakeWindow()
     # Initial state: minimized & hidden.
     app._is_minimized = True
@@ -220,4 +221,117 @@ def test_web_bundle_meets_accessibility_offline_gpu_and_clip_contracts():
     assert "No health logs recorded yet." in html
     assert "Loading health history..." in html
     assert "Loading 3D Baymax..." in html
+
+
+def test_os_minimize_pauses_renderer_preserves_fullscreen_sync_and_handles_maximized_restore():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    calls = []
+
+    class _FakeNative:
+        is_fullscreen = True
+        Handle = 12345
+
+    class _FakeWindow:
+        native = _FakeNative()
+
+        def evaluate_js(self, script: str):
+            calls.append(("js", script))
+            return True
+
+        def restore(self):
+            calls.append(("restore", None))
+
+        def minimize(self):
+            calls.append(("minimize", None))
+
+        def toggle_fullscreen(self):
+            self.native.is_fullscreen = not self.native.is_fullscreen
+            calls.append(("toggle_fullscreen", self.native.is_fullscreen))
+
+        def destroy(self):
+            calls.append(("destroy", None))
+
+    raise_order = []
+
+    def fake_raise(win, title):
+        raise_order.append(("raise", win.native.is_fullscreen))
+
+    app = Baymax3DWindowApp(ctrl, raise_fn=fake_raise, minimize_win_fn=lambda _w, _t: None)
+    win = _FakeWindow()
+    app._is_minimized = False
+    app._is_fullscreen = True
+
+    # Simulate user pressing Win+D / OS minimizing a fullscreen window.
+    app._handle_os_minimized()
+    app._sync_once(win, now=5.0)
+    assert ctrl.visible is False
+    assert any(k == "js" and "setPaused(true)" in s for k, s in calls)
+
+    # Simulate user clicking taskbar icon (WinForms fires maximized when restoring from maximized fullscreen).
+    calls.clear()
+    app._handle_os_maximized()
+    app._sync_once(win, now=6.0)
+    assert ctrl.visible is True
+    assert ctrl.manual_open is True
+    assert win.native.is_fullscreen is True
+    # Must NOT have toggled fullscreen OFF!
+    assert not any(k == "toggle_fullscreen" and v is False for k, v in calls)
+    assert any(k == "js" and "setPaused(false)" in s for k, s in calls)
+
+
+def test_restore_fullscreen_raises_before_toggle_and_retries_js_until_baymax_ui_ready():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    order = []
+    js_ready = {"ready": False}
+
+    class _FakeNative:
+        is_fullscreen = False
+        Handle = 9999
+
+    class _FakeWindow:
+        native = _FakeNative()
+
+        def evaluate_js(self, script: str):
+            order.append(("js", script, js_ready["ready"]))
+            return js_ready["ready"]
+
+        def restore(self):
+            order.append(("restore",))
+
+        def toggle_fullscreen(self):
+            self.native.is_fullscreen = not self.native.is_fullscreen
+            order.append(("toggle_fullscreen", self.native.is_fullscreen))
+
+        def minimize(self):
+            order.append(("minimize",))
+
+        def destroy(self):
+            order.append(("destroy",))
+
+    app = Baymax3DWindowApp(
+        ctrl,
+        raise_fn=lambda _w, _t: order.append(("raise",)),
+        minimize_win_fn=lambda _w, _t: None,
+    )
+    win = _FakeWindow()
+    app._is_minimized = True
+    app._is_fullscreen = False
+
+    # Cold start: window.baymaxUI not attached yet -> evaluate_js returns False -> must NOT cache!
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
+    app._sync_once(win, now=1.0)
+    assert app._last_snapshot is None
+    assert app._last_paused is None
+
+    # Raise must happen before toggle_fullscreen (or never shrink maximized fullscreen).
+    raise_idx = next(i for i, item in enumerate(order) if item == ("raise",))
+    fs_idx = next(i for i, item in enumerate(order) if item == ("toggle_fullscreen", True))
+    assert raise_idx < fs_idx
+
+    # Once JS becomes ready, next tick retries and caches snapshot + unpaused state.
+    js_ready["ready"] = True
+    app._sync_once(win, now=1.1)
+    assert app._last_snapshot is not None
+    assert app._last_paused is False
+
 

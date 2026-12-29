@@ -149,15 +149,18 @@ class OverlayController:
             self.health_panel_open = False
             self.health_logs_loading = False
         elif event.health_logs_loading:
-            self.health_panel_open = True
+            if not self.suppressed:
+                self.health_panel_open = True
             self.health_logs_loading = True
             self.health_logs_error = None
         elif event.health_logs_error is not None:
-            self.health_panel_open = True
+            if not self.suppressed:
+                self.health_panel_open = True
             self.health_logs_loading = False
             self.health_logs_error = event.health_logs_error
         elif event.health_logs is not None:
-            self.health_panel_open = True
+            if not self.suppressed:
+                self.health_panel_open = True
             self.health_logs_loading = False
             self.health_logs_error = None
             self.health_logs = tuple(event.health_logs)
@@ -166,6 +169,14 @@ class OverlayController:
             self.visible = False
             self.hide_deadline = None
             return
+
+        if self.current_state in {
+            BaymaxState.LISTENING,
+            BaymaxState.LOOKING,
+            BaymaxState.THINKING,
+            BaymaxState.SPEAKING,
+        }:
+            self.manual_open = False
 
         if self.current_state is BaymaxState.ERROR:
             self.visible = True
@@ -182,7 +193,6 @@ class OverlayController:
             else:
                 self.hide_deadline = None
         else:
-            self.manual_open = False
             self.visible = True
             self.hide_deadline = None
 

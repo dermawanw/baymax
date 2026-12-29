@@ -11,7 +11,7 @@ import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
 
-REPO_ROOT = Path(r"C:\Users\Mr.R\baymax")
+REPO_ROOT = Path(__file__).resolve().parents[1] if "__file__" in globals() else Path.cwd()
 BLEND_OUT = REPO_ROOT / "assets" / "baymax.blend"
 GLB_OUT = REPO_ROOT / "src" / "baymax" / "web" / "assets" / "baymax.glb"
 

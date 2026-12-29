@@ -585,6 +585,9 @@ window.addEventListener("pywebviewready", async () => {
     try {
       const initial = await api.get_initial_state();
       applyState(initial);
+      if (initial && typeof initial.visible === "boolean") {
+        setPaused(!initial.visible);
+      }
     } catch (_err) {
       // Ignore bridge startup race; host poll loop syncs within 50ms.
     }

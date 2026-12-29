@@ -72,7 +72,6 @@ CLOSE_PANEL_PHRASES = (
 CLOSE_PANEL_REPLY = "Okay, I hid your health history."
 
 MINIMIZE_PHRASES = (
-    "minimize",
     "minimize window",
     "minimize the window",
     "minimize baymax",
@@ -80,12 +79,25 @@ MINIMIZE_PHRASES = (
     "hide baymax",
     "hide window",
     "hide the window",
-    "step back",
     "stand down",
     "baymax go to sleep",
     "go to sleep baymax",
 )
-EXACT_MINIMIZE_COMMANDS = frozenset({"go to sleep", "please go to sleep"})
+EXACT_MINIMIZE_COMMANDS = frozenset(
+    {
+        "minimize",
+        "please minimize",
+        "minimize please",
+        "baymax minimize",
+        "step back",
+        "please step back",
+        "baymax step back",
+        "step back baymax",
+        "go to sleep",
+        "please go to sleep",
+        "baymax please go to sleep",
+    }
+)
 MINIMIZE_REPLY = "Okay, I will stay in the background."
 
 VISION_PHRASES = (
@@ -426,11 +438,20 @@ def run_voice_loop(
 
 
 def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.ui and args.ui_mode == "3d":
+        from baymax.ui3d import ensure_ui3d_available
+
+        try:
+            ensure_ui3d_available()
+        except RuntimeError as exc:
+            print(f"[UI Error] {exc}")
+            raise SystemExit(1) from None
+
     from baymax.stt import BaymaxSTT
     from baymax.tts import BaymaxTTS
     from baymax.wake import BaymaxWakeWord
 
-    args = parse_args(argv)
     wake_model = args.wake if args.wake is not None else get_default_wake_model()
 
     print("Memuat modul suara (CPU)...")

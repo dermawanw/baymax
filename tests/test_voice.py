@@ -409,6 +409,10 @@ def test_is_minimize_command_matches_explicit_phrases_and_avoids_health_false_po
         "I want to go to sleep.",
         "Help me go to sleep.",
         "I have trouble going to sleep.",
+        "How can I minimize my headache pain?",
+        "How do I minimize swelling on my ankle?",
+        "Ways to minimize side effects.",
+        "I took a step back and twisted my ankle.",
     ):
         assert is_minimize_command(phrase) is False, phrase
 
@@ -488,4 +492,40 @@ def test_run_voice_loop_emits_summon_and_handles_voice_minimize_command():
         turn_fn=lambda _h, text, **kw: (no_ui_turns.append(text) or "OK"),
     )
     assert "Minimize window." in no_ui_turns
+
+
+def test_voice_main_fails_fast_when_pywebview_missing_without_starting_worker(monkeypatch, capsys):
+    import builtins
+    import pytest
+    from baymax import voice as voice_mod
+
+    started = []
+
+    class _FailIfStartedThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            started.append(True)
+
+    monkeypatch.setattr(voice_mod.threading, "Thread", _FailIfStartedThread)
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "webview":
+            raise ImportError("No module named 'webview'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    with pytest.raises(SystemExit) as exc_info:
+        voice_mod.main(["--manual", "--ui", "--ui-mode", "3d"])
+
+    assert exc_info.value.code == 1
+    assert started == []
+    out = capsys.readouterr().out
+    assert "uv sync" in out
+    assert "--ui-mode 2d" in out
+
 

@@ -220,3 +220,39 @@ def test_controller_voice_minimize_taskbar_restore_deferred_dismiss_and_snapshot
     ]
     assert snap["shutdown_requested"] is False
 
+
+def test_controller_suppressed_health_tool_does_not_leak_panel_into_next_turn_and_clears_manual_open():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entry = HealthLogEntry("2026-12-29T10:00:00+00:00", "Mild fatigue", 2)
+
+    # User minimizes mid-turn while get_recent_health_logs is still running.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=1.0)
+    ctrl.request_minimize(now=2.0)
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs_loading=True))
+    ctrl.drain(now=2.5)
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=3.0)
+    assert ctrl.visible is False
+    assert ctrl.health_panel_open is False
+
+    # Next unrelated turn wakes without stale drawer popping open.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
+    ctrl.drain(now=10.0)
+    assert ctrl.visible is True
+    assert ctrl.health_panel_open is False
+
+    # Active voice turn while health_panel_open is True must still clear manual_open.
+    ctrl.request_restore(now=15.0)
+    assert ctrl.manual_open is True
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=16.0)
+    assert ctrl.health_panel_open is True
+    assert ctrl.manual_open is False
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=17.0)
+    ctrl.dismiss_health_panel(now=18.0, defer_hide=True)
+    assert ctrl.hide_deadline == 21.0
+
+

@@ -5,10 +5,12 @@ from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import threading
 import time
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from baymax.state import BaymaxState, HealthLogEntry, OverlayController, UIEvent
 
@@ -31,6 +33,18 @@ _POLL_INTERVAL_S = 0.05
 _OS_EVENT_DEBOUNCE_S = 0.25
 
 
+def ensure_ui3d_available():
+    """Import and return pywebview or raise an actionable RuntimeError."""
+    try:
+        import webview
+    except ImportError as exc:
+        raise RuntimeError(
+            "3D Baymax window requires 'pywebview'. Run 'uv sync' to install the ui3d "
+            "dependency group, or launch with '--ui-mode 2d' for the lightweight Tkinter overlay."
+        ) from exc
+    return webview
+
+
 def compute_window_action(
     *,
     target_visible: bool,
@@ -47,7 +61,18 @@ def compute_window_action(
     return None
 
 
-def _win32_find_hwnd(title: str) -> int:
+def _win32_resolve_hwnd(window: Any, title: str) -> int:
+    """Resolve the HWND belonging strictly to this pywebview window (never an unrelated app)."""
+    native = getattr(window, "native", None)
+    handle = getattr(native, "Handle", None)
+    if handle is not None:
+        try:
+            if hasattr(handle, "ToInt64"):
+                return int(handle.ToInt64())
+            return int(handle)
+        except Exception:
+            pass
+
     if sys.platform != "win32":
         return 0
     try:
@@ -55,23 +80,44 @@ def _win32_find_hwnd(title: str) -> int:
         from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user32.FindWindowW.restype = wintypes.HWND
-        return int(user32.FindWindowW(None, title) or 0)
+        current_pid = os.getpid()
+        found_hwnd = 0
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def enum_proc(hwnd, _lparam):
+            nonlocal found_hwnd
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value != current_pid:
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value == title:
+                found_hwnd = int(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(enum_proc, 0)
+        return found_hwnd
     except Exception:
         return 0
 
 
-def _win32_raise_window(title: str) -> None:
-    """Bring a restored Baymax window cleanly to the front on Windows without sticking topmost."""
-    hwnd = _win32_find_hwnd(title)
-    if not hwnd:
+def _win32_raise_window(window: Any, title: str) -> None:
+    """Bring Baymax cleanly to the front without shrinking a maximized fullscreen window."""
+    hwnd = _win32_resolve_hwnd(window, title)
+    if not hwnd or sys.platform != "win32":
         return
     try:
         import ctypes
         from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
         user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         user32.ShowWindow.restype = wintypes.BOOL
         user32.SetWindowPos.argtypes = [
@@ -87,12 +133,18 @@ def _win32_raise_window(title: str) -> None:
         user32.SetForegroundWindow.argtypes = [wintypes.HWND]
         user32.SetForegroundWindow.restype = wintypes.BOOL
 
+        sw_show = 5
         sw_restore = 9
         hwnd_topmost = -1
         hwnd_notopmost = -2
         flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
 
-        user32.ShowWindow(hwnd, sw_restore)
+        # Only call SW_RESTORE if currently minimized (iconic); SW_RESTORE on a maximized
+        # fullscreen window un-maximizes it back to 1280x720.
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, sw_restore)
+        else:
+            user32.ShowWindow(hwnd, sw_show)
         user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, flags)
         user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, flags)
         user32.SetForegroundWindow(hwnd)
@@ -100,9 +152,9 @@ def _win32_raise_window(title: str) -> None:
         pass
 
 
-def _win32_minimize_window(title: str) -> None:
-    hwnd = _win32_find_hwnd(title)
-    if not hwnd:
+def _win32_minimize_window(window: Any, title: str) -> None:
+    hwnd = _win32_resolve_hwnd(window, title)
+    if not hwnd or sys.platform != "win32":
         return
     try:
         import ctypes
@@ -136,7 +188,7 @@ class WebAssetServer:
             def do_GET(self) -> None:  # noqa: N802
                 raw_path = urlsplit(self.path).path
                 decoded = unquote(raw_path)
-                if "\\" in decoded:
+                if "\\" in decoded or "\x00" in decoded:
                     self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
                     return
 
@@ -146,10 +198,10 @@ class WebAssetServer:
                     return
 
                 rel = Path(*parts) if parts else Path("index.html")
-                candidate = (root_dir / rel).resolve()
                 try:
+                    candidate = (root_dir / rel).resolve()
                     candidate.relative_to(root_dir)
-                except ValueError:
+                except (OSError, ValueError):
                     self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
                     return
 
@@ -201,7 +253,7 @@ class BaymaxJsApi:
         *,
         on_close: Callable[[], None] | None = None,
         on_action: Callable[[str], None] | None = None,
-        lock: threading.Lock | None = None,
+        lock: Any = None,
     ) -> None:
         self.controller = controller
         self.on_close = on_close
@@ -243,8 +295,8 @@ class Baymax3DWindowApp:
         title: str = "Baymax",
         on_close: Callable[[], None] | None = None,
         asset_dir: Path = WEB_DIR,
-        raise_fn: Callable[[str], None] = _win32_raise_window,
-        minimize_win_fn: Callable[[str], None] = _win32_minimize_window,
+        raise_fn: Callable[[Any, str], None] = _win32_raise_window,
+        minimize_win_fn: Callable[[Any, str], None] = _win32_minimize_window,
     ) -> None:
         self.controller = controller
         self.title = title
@@ -275,12 +327,17 @@ class Baymax3DWindowApp:
     def _in_programmatic_transition(self) -> bool:
         return self._programmatic_depth > 0 or time.monotonic() < self._ignore_os_events_until
 
+    def _read_native_fullscreen(self, window: Any) -> bool:
+        native = getattr(window, "native", None)
+        if native is not None and hasattr(native, "is_fullscreen"):
+            return bool(native.is_fullscreen)
+        return self._is_fullscreen
+
     def _handle_os_minimized(self) -> None:
         if self._in_programmatic_transition():
             return
         with self._lock:
             self._is_minimized = True
-            self._is_fullscreen = False
             self.controller.request_minimize()
 
     def _handle_os_restored(self) -> None:
@@ -290,6 +347,15 @@ class Baymax3DWindowApp:
             self._is_minimized = False
             self.controller.request_restore()
 
+    def _handle_os_maximized(self) -> None:
+        """WinForms emits 'maximized' (not 'restored') when restoring an OS-minimized fullscreen window."""
+        if self._in_programmatic_transition():
+            return
+        with self._lock:
+            if self._is_minimized:
+                self._is_minimized = False
+                self.controller.request_restore()
+
     def _handle_os_closing(self) -> None:
         self._stop_poll.set()
         with self._lock:
@@ -297,20 +363,24 @@ class Baymax3DWindowApp:
         if self.on_close is not None:
             self.on_close()
 
-    def _safe_eval_js(self, window, script: str) -> None:
+    def _safe_eval_js(self, window: Any, script: str) -> Any:
         try:
-            window.evaluate_js(script)
+            return window.evaluate_js(script)
         except Exception:
-            pass
+            return None
 
-    def _set_renderer_paused(self, window, paused: bool) -> None:
+    def _set_renderer_paused(self, window: Any, paused: bool) -> None:
         if self._last_paused is paused:
             return
         flag = "true" if paused else "false"
-        self._safe_eval_js(window, f"window.baymaxUI && window.baymaxUI.setPaused({flag})")
-        self._last_paused = paused
+        ok = self._safe_eval_js(
+            window,
+            f"(window.baymaxUI ? (window.baymaxUI.setPaused({flag}), true) : false)",
+        )
+        if ok:
+            self._last_paused = paused
 
-    def _sync_once(self, window, now: float | None = None) -> bool:
+    def _sync_once(self, window: Any, now: float | None = None) -> bool:
         """Process queued controller state and synchronize window + JS scene once.
 
         Returns False once shutdown has been executed.
@@ -321,6 +391,7 @@ class Baymax3DWindowApp:
             shutdown = self.controller.shutdown_requested
             target_visible = self.controller.visible
             snapshot = self.controller.to_snapshot()
+            self._is_fullscreen = self._read_native_fullscreen(window)
             action = compute_window_action(
                 target_visible=target_visible,
                 is_minimized=self._is_minimized,
@@ -339,40 +410,48 @@ class Baymax3DWindowApp:
         if action == "restore_fullscreen":
             self._begin_programmatic()
             try:
-                if self._is_minimized:
+                was_minimized = self._is_minimized
+                if was_minimized:
                     window.restore()
-                if not self._is_fullscreen:
+                # Raise/restore BEFORE toggle_fullscreen so SW_RESTORE never un-maximizes fullscreen.
+                self._raise_fn(window, self.title)
+                if not self._read_native_fullscreen(window):
                     window.toggle_fullscreen()
-                self._raise_fn(self.title)
                 with self._lock:
                     self._is_minimized = False
                     self._is_fullscreen = True
             finally:
                 self._end_programmatic()
-            self._set_renderer_paused(window, False)
         elif action == "minimize":
             self._set_renderer_paused(window, True)
             self._begin_programmatic()
             try:
-                if self._is_fullscreen:
+                if self._read_native_fullscreen(window):
                     window.toggle_fullscreen()
                 window.minimize()
-                self._minimize_win_fn(self.title)
+                self._minimize_win_fn(window, self.title)
                 with self._lock:
                     self._is_minimized = True
                     self._is_fullscreen = False
             finally:
                 self._end_programmatic()
 
+        # Always keep renderer pause state synchronized (including OS-initiated Win+D minimize).
+        desired_paused = (not target_visible) or self._is_minimized
+        self._set_renderer_paused(window, desired_paused)
+
         if snapshot != self._last_snapshot:
             payload = json.dumps(snapshot, ensure_ascii=False)
-            self._safe_eval_js(window, f"window.baymaxUI && window.baymaxUI.applyState({payload})")
-            self._last_snapshot = snapshot
+            ok = self._safe_eval_js(
+                window,
+                f"(window.baymaxUI ? (window.baymaxUI.applyState({payload}), true) : false)",
+            )
+            if ok:
+                self._last_snapshot = snapshot
 
         return True
 
-    def _poll_loop(self, window) -> None:
-        # Wait briefly for web page DOM/JS initialization before pushing snapshots.
+    def _poll_loop(self, window: Any) -> None:
         self._loaded.wait(timeout=5.0)
         if not self.controller.show_idle:
             self._set_renderer_paused(window, True)
@@ -382,13 +461,7 @@ class Baymax3DWindowApp:
             self._stop_poll.wait(_POLL_INTERVAL_S)
 
     def run(self) -> None:
-        try:
-            import webview
-        except ImportError as exc:
-            raise RuntimeError(
-                "3D Baymax window requires 'pywebview'. Run 'uv sync' to install the ui3d "
-                "dependency group, or launch with '--ui-mode 2d' for the lightweight Tkinter overlay."
-            ) from exc
+        webview = ensure_ui3d_available()
 
         api = BaymaxJsApi(self.controller, on_close=self.on_close, lock=self._lock)
         server = WebAssetServer(self.asset_dir)
@@ -407,6 +480,8 @@ class Baymax3DWindowApp:
             window.events.loaded += lambda: self._loaded.set()
             window.events.minimized += self._handle_os_minimized
             window.events.restored += self._handle_os_restored
+            if hasattr(window.events, "maximized"):
+                window.events.maximized += self._handle_os_maximized
             window.events.closing += self._handle_os_closing
 
             webview.start(self._poll_loop, window, gui="edgechromium" if sys.platform == "win32" else None)
