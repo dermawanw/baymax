@@ -14,7 +14,7 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
     - `get_recent_health_logs(limit)`
 - **Phase 2A - Voice Pipeline (`faster-whisper` + `pocket-tts`)**
   - Speech-to-Text (`src/baymax/stt.py`): multilingual `faster-whisper` (`small`, `int8` on CPU, `language=None` auto-detect Indonesian & English) with bilingual `initial_prompt`.
-  - Text-to-Speech (`src/baymax/tts.py`): `pocket-tts` (`temp=0.9`, `truncate=True`) voice cloning from a local reference clip.
+  - Text-to-Speech (`src/baymax/tts.py`): bilingual CPU voice cloning with `pocket-tts` (auto-routes English replies to `data/voice_ref.wav` and Indonesian replies to `anak10thn/pocket-tts-indonesian` + `data/baymax_indo.wav` when present, supporting PCM16 and IEEE float32 WAV clips).
   - Spoken response loop (`src/baymax/voice.py`): sends transcripts to the shared agentic `BaymaxSession`, strips Markdown (`clean_for_speech`), and plays audio back.
 - **Phase 2B - Hands-Free Mode (`baymax-voice`)**
   - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).
@@ -96,6 +96,7 @@ uv run python -m baymax.vision --file path/to/image.jpg
 uv run python -m baymax.vision --camera 0
 uv run python -m baymax.ui --demo
 uv run python -m baymax.ui3d                     # Interactive 3D Baymax window with live bilingual chat
+uv run python -m baymax.ui3d --speak             # Interactive 3D Baymax chat with bilingual voice playback
 uv run python -m baymax.ui3d --demo --stay-open  # Non-interactive demo of all gestures and chest screens
 ```
 

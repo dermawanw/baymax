@@ -1,0 +1,104 @@
+from pathlib import Path
+import struct
+import pytest
+from baymax.tts import DEFAULT_ID_CONFIG, DEFAULT_ID_VOICE, BaymaxTTS, detect_speech_language
+
+
+def test_detect_speech_language_distinguishes_indonesian_and_english():
+    for id_text in (
+        "Halo, saya Baymax, pendamping kesehatan pribadi Anda.",
+        "Kurang tidur membuat sistem saraf lelah dan bisa memicu pusing ringan. Konsultasikan ke dokter jika keluhan berlanjut.",
+        "Baik, saya akan sembunyi di background sebentar.",
+        "Saya tidak mengenal obat Zyloprax-900. Sebaiknya periksa ke apoteker atau dokter.",
+        "Maaf, kamera sedang tidak bisa diakses saat ini.",
+    ):
+        assert detect_speech_language(id_text) == "id", id_text
+
+    for en_text in (
+        "Hello. I am Baymax, your personal healthcare companion.",
+        "On a scale of one to ten, how would you rate your pain?",
+        "Your BMI is 21.97 kilograms per square meter.",
+        "Okay, I will stay in the background.",
+        "Shutting down now. Take care.",
+    ):
+        assert detect_speech_language(en_text) == "en", en_text
+
+
+def test_load_audio_prompt_tensor_reads_ieee_float32_wav(tmp_path):
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    scipy_wav = pytest.importorskip("scipy.io.wavfile")
+    from baymax.tts import load_audio_prompt_tensor
+
+    wav_path = tmp_path / "float32_ref.wav"
+    sr = 24000
+    samples = np.linspace(-0.5, 0.5, sr * 2, dtype=np.float32)
+    scipy_wav.write(str(wav_path), sr, samples)
+
+    # Confirm the fixture is indeed IEEE float32 (format tag 3), which stdlib wave.open rejects.
+    raw_hdr = wav_path.read_bytes()
+    fmt_pos = raw_hdr.index(b"fmt ")
+    w_format_tag = struct.unpack_from("<H", raw_hdr, fmt_pos + 8)[0]
+    assert w_format_tag == 3
+
+    tensor = load_audio_prompt_tensor(
+        wav_path, target_sample_rate=24000, truncate=True, max_seconds=1.0
+    )
+    assert isinstance(tensor, torch.Tensor)
+    assert tensor.ndim == 2
+    assert tensor.shape[0] == 1
+    assert tensor.shape[1] == sr
+    assert tensor.dtype == torch.float32
+
+    from baymax.tts import DEFAULT_ID_EOS_THRESHOLD, DEFAULT_ID_PROMPT_SECONDS
+
+    assert DEFAULT_ID_EOS_THRESHOLD == -6.0
+    assert 5.0 <= DEFAULT_ID_PROMPT_SECONDS <= 15.0
+
+
+def test_baymax_tts_routes_indonesian_and_english_voices():
+    played = []
+
+    class _FakeAudio:
+        def __init__(self, tag: str):
+            self.tag = tag
+
+        def numpy(self):
+            return self.tag
+
+    class _FakeModel:
+        def __init__(self, tag: str, sr: int):
+            self.tag = tag
+            self.sample_rate = sr
+            self.calls = []
+
+        def generate_audio(self, state, text):
+            self.calls.append((state, text))
+            return _FakeAudio(f"{self.tag}:{text}")
+
+    tts = BaymaxTTS.__new__(BaymaxTTS)
+    tts.model = _FakeModel("en_model", 24000)
+    tts.voice_state = "en_state"
+    tts.sample_rate = 24000
+    tts.id_model = _FakeModel("id_model", 24000)
+    tts.id_voice_state = "id_state"
+    tts.id_sample_rate = 24000
+    tts._play_fn = lambda audio, sr: played.append((audio, sr))
+
+    tts.speak("Hello, I am Baymax.")
+    tts.speak("Halo, saya Baymax, pendamping kesehatan Anda.")
+
+    assert tts.model.calls == [("en_state", "Hello, I am Baymax.")]
+    assert tts.id_model.calls == [("id_state", "Halo, saya Baymax, pendamping kesehatan Anda.")]
+    assert played == [
+        ("en_model:Hello, I am Baymax.", 24000),
+        ("id_model:Halo, saya Baymax, pendamping kesehatan Anda.", 24000),
+    ]
+
+    # When Indonesian model is absent, falls back cleanly to English model without error.
+    tts.id_model = None
+    tts.id_voice_state = None
+    tts.speak("Halo, apakah kamu baik-baik saja?")
+    assert len(tts.model.calls) == 2
+    assert DEFAULT_ID_VOICE == Path("data/baymax_indo.wav")
+    assert "anak10thn/pocket-tts-indonesian" in DEFAULT_ID_CONFIG

@@ -772,6 +772,11 @@ def parse_demo_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=3.0,
         help="Seconds before auto-minimizing after returning to IDLE (default: 3.0)",
     )
+    parser.add_argument(
+        "--speak",
+        action="store_true",
+        help="Read replies aloud in standalone 3D chat mode using BaymaxTTS (EN + ID)",
+    )
     return parser.parse_args(argv)
 
 
@@ -794,8 +799,17 @@ def main(argv: list[str] | None = None) -> None:
     else:
         from baymax.session import BaymaxSession
 
+        speak_fn = None
+        if args.speak:
+            from baymax.tts import BaymaxTTS
+
+            tts = BaymaxTTS()
+            speak_fn = tts.speak
+
         session = BaymaxSession(controller=controller, vision_enabled=True)
-        on_user_message = create_interactive_chat_handler(session, controller)
+        on_user_message = create_interactive_chat_handler(
+            session, controller, speak_fn=speak_fn
+        )
         is_chat_busy = lambda: session.is_busy
 
     app = Baymax3DWindowApp(

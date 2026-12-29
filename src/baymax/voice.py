@@ -553,7 +553,9 @@ def main(argv: list[str] | None = None) -> None:
         app = Baymax3DWindowApp(
             controller,
             on_close=stop_event.set,
-            on_user_message=create_interactive_chat_handler(shared_session, controller),
+            on_user_message=create_interactive_chat_handler(
+                shared_session, controller, speak_fn=tts.speak
+            ),
             is_chat_busy=lambda: shared_session.is_busy,
         )
 
