@@ -4,6 +4,13 @@ import struct
 
 GLB_PATH = Path(__file__).resolve().parents[1] / "src" / "baymax" / "web" / "assets" / "baymax.glb"
 EXPECTED_CLIPS = {"Idle", "Listening", "Looking", "Thinking", "Speaking", "Error"}
+EXPECTED_GESTURE_CLIPS = {
+    "Gesture_Wave",
+    "Gesture_Explain",
+    "Gesture_Comfort",
+    "Gesture_Nod",
+    "Gesture_Curious",
+}
 EXPECTED_FINGER_BONES = {
     "Thumb_L",
     "Index_L",
@@ -38,6 +45,7 @@ def test_baymax_glb_exists_within_budget_and_contains_rig_and_all_state_clips():
 
     clip_names = {anim.get("name") for anim in gltf.get("animations", [])}
     assert EXPECTED_CLIPS.issubset(clip_names)
+    assert EXPECTED_GESTURE_CLIPS.issubset(clip_names)
 
     # Verify Baymax stands upright and grounded near Y=0 (glTF is Y-up after Blender Z-up export).
     y_mins = [
