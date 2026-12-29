@@ -298,6 +298,35 @@ def test_f5_batch_sentences_merges_short_lead_and_tail_sentences():
     assert all(len(chunk) >= 45 for chunk in batches)
 
 
+def test_normalize_indonesian_for_tts_keeps_numbered_list_markers_attached_to_items():
+    from baymax.tts import _batch_f5_sentences, normalize_indonesian_for_tts
+
+    raw = (
+        "Saya telah menyegarkan riwayat kesehatan Anda. "
+        "Berikut adalah empat entri terbaru yang tercatat: "
+        "1. 16 Desember 2026: Kepala agak pusing dengan skala nyeri 3. "
+        "2. 17 Desember 2026: Head pain dengan skala nyeri 3. "
+        "3. 26 Desember 2026: Chest pain reported dengan skala nyeri 5. "
+        "4. 29 Desember 2026: Sakit kepala ringan dengan skala nyeri 3."
+    )
+    normalized = normalize_indonesian_for_tts(raw)
+    assert "Nomor satu, enam belas Desember" in normalized
+    assert "Nomor dua, tujuh belas Desember" in normalized
+    assert "Nomor tiga, dua puluh enam Desember" in normalized
+    assert "Nomor empat, dua puluh sembilan Desember" in normalized
+    assert "tercatat, satu." not in normalized
+    assert "skala nyeri tiga. dua." not in normalized
+    assert "skala nyeri tiga. tiga." not in normalized
+    assert "skala nyeri lima. empat." not in normalized
+
+    batches = _batch_f5_sentences(normalized)
+    for batch in batches:
+        assert not batch.endswith(" satu.")
+        assert not batch.endswith(" dua.")
+        assert not batch.endswith(" empat.")
+        assert not batch.endswith(" tiga. tiga.")
+
+
 def test_baymax_tts_normalizes_indonesian_numbers_before_f5_synthesis():
     f5_calls = []
 

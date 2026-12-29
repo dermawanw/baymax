@@ -35,9 +35,15 @@ VOICE_SYSTEM_PROMPT = (
     "describe what you observe cautiously and directly without making a clinical diagnosis, and "
     "advise seeing a medical professional for concerning symptoms or medication checks. "
     "TOOL RULES: "
-    "1. If the user asks to calculate BMI, log a health note or symptom, or check recent health "
-    "logs, you MUST immediately call calculate_bmi, log_health_note, or get_recent_health_logs "
-    "before answering. "
+    "1. If the user asks to calculate BMI, log a new health note/symptom, update or correct an "
+    "existing health note or pain scale (for example 'saya bilang 7 bukan 3' or 'perbarui catatan'), "
+    "or open/reopen/refresh/check health logs, you MUST immediately call calculate_bmi, "
+    "log_health_note, update_health_note, or get_recent_health_logs before answering. "
+    "NEVER claim you updated, saved, or opened health history unless the tool actually ran in this "
+    "turn. Even if health logs appeared earlier in chat history, whenever the user asks to open, "
+    "reopen, show, or refresh health history/logs, you MUST call get_recent_health_logs again now "
+    "because that tool opens and refreshes the on-screen history panel. When reading health logs "
+    "aloud, speak naturally in smooth sentences without numbered prefixes like 1. 2. 3. "
     "2. If the user naturally asks you to look at or visually inspect something on camera (in "
     "Indonesian or English), call inspect_camera before answering. "
     "3. If the user naturally asks to hide/minimize the window, close health history, or end "
@@ -198,17 +204,23 @@ def is_minimize_command(text: str) -> bool:
 
 _PAIN_PROMPT_CUE_RE = re.compile(
     r"\b(?:rate|would you|could you|can you|how (?:bad|severe|much|intense)|"
-    r"tell me|let me know|share|please)\b"
+    r"tell me|let me know|share|please|berapa|seberapa|bisakah|bolehkah|mohon|tolong)\b"
 )
 _PAIN_NON_PROMPT_RE = re.compile(
-    r"\b(?:you logged|i logged|could not save|cannot save|cant save)\b"
+    r"\b(?:you logged|i logged|could not save|cannot save|cant save|"
+    r"saya telah mencatat|sudah mencatat|telah memperbarui|berhasil dicatat|"
+    r"sudah saya catat|berikut adalah|entri terbaru)\b"
 )
 _PAIN_SCALE_RANGE_RE = re.compile(
     r"\b(?:scale (?:of|from) (?:zero|0|one|1) (?:to )?(?:ten|10)|"
     r"rate (?:your|the)(?: \w+){0,2} (?:pain|discomfort)|"
     r"(?:pain|discomfort|hurt|ache)\b.*\b(?:zero|0|one|1) (?:to )?(?:ten|10)|"
     r"(?:zero|0|one|1) (?:to )?(?:ten|10)\b.*\b(?:pain|discomfort|hurt|ache)|"
-    r"(?:your|a) pain scale)\b"
+    r"(?:your|a) pain scale|"
+    r"skala nyeri\b.*\b(?:nol|0|satu|1)\s+(?:sampai|hingga)\s+(?:sepuluh|10)|"
+    r"(?:berapa|seberapa)\b.*\bskala nyeri|"
+    r"(?:nol|0|satu|1)\s+(?:sampai|hingga)\s+(?:sepuluh|10)\b.*\b(?:nyeri|sakit|pusing)|"
+    r"(?:nyeri|sakit)\b.*\b(?:nol|0|satu|1)\s+(?:sampai|hingga)\s+(?:sepuluh|10))\b"
 )
 
 

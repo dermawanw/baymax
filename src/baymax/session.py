@@ -268,14 +268,25 @@ class BaymaxSession:
                 )
                 return
             screen = extract_chest_screen_from_tool_result(fn_name, result)
-            if screen is not None:
-                active_screen[0] = screen
-                screen_explicitly_set[0] = True
+            refreshed_logs = None
+            if (
+                fn_name in {"log_health_note", "update_health_note"}
+                and self.controller is not None
+                and self.controller.health_panel_open
+            ):
+                entries, error = parse_health_logs_tool_result(result)
+                if error is None:
+                    refreshed_logs = entries
+            if screen is not None or refreshed_logs is not None:
+                if screen is not None:
+                    active_screen[0] = screen
+                    screen_explicitly_set[0] = True
                 self._emit(
                     UIEvent(
                         BaymaxState.THINKING,
                         subtitle="Thinking",
                         chest_screen=screen,
+                        health_logs=refreshed_logs,
                     )
                 )
 

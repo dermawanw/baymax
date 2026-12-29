@@ -621,6 +621,7 @@ def test_voice_system_prompt_is_bilingual_honest_and_gesture_aware():
     prompt_lower = VOICE_SYSTEM_PROMPT.lower()
     assert "calculate_bmi" in VOICE_SYSTEM_PROMPT
     assert "log_health_note" in VOICE_SYSTEM_PROMPT
+    assert "update_health_note" in VOICE_SYSTEM_PROMPT
     assert "get_recent_health_logs" in VOICE_SYSTEM_PROMPT
     assert "inspect_camera" in VOICE_SYSTEM_PROMPT
     assert "show_chest_screen" in VOICE_SYSTEM_PROMPT
@@ -629,6 +630,29 @@ def test_voice_system_prompt_is_bilingual_honest_and_gesture_aware():
     assert "indonesia" in prompt_lower or "same language" in prompt_lower
     assert "not sure" in prompt_lower or "do not know" in prompt_lower or "invent" in prompt_lower
     assert "doctor" in prompt_lower or "medical professional" in prompt_lower
+
+
+def test_reply_asks_pain_scale_supports_indonesian_prompts():
+    from baymax.voice import reply_asks_pain_scale
+
+    assert (
+        reply_asks_pain_scale(
+            "Saya akan mencatat bahwa Anda mengalami sakit kepala ringan. "
+            "Berapa skala nyeri Anda dari 0 sampai 10?"
+        )
+        is True
+    )
+    assert (
+        reply_asks_pain_scale("Dari satu sampai sepuluh, seberapa parah rasa nyeri Anda saat ini?")
+        is True
+    )
+    assert (
+        reply_asks_pain_scale(
+            "Saya telah mencatat sakit kepala ringan dengan skala nyeri 3. "
+            "Apakah ini sesuai dengan apa yang Anda rasakan saat ini?"
+        )
+        is False
+    )
 
 
 def test_run_voice_loop_passes_extra_tools_emits_gesture_and_handles_agentic_minimize():

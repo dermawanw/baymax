@@ -267,3 +267,57 @@ def test_session_inspect_camera_clears_scan_screen_on_unexpected_exception():
         ev.state is BaymaxState.THINKING and ev.clear_chest_screen
         for ev in events[look_idx + 1 :]
     )
+
+
+def test_session_refreshes_open_health_panel_when_update_health_note_runs():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    orig_emit = ctrl.emit
+
+    def auto_drain_emit(ev):
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = auto_drain_emit
+
+    # Open the health panel with initial entry at pain_scale=3
+    ctrl.emit(_make_health_event())
+    assert ctrl.health_panel_open is True
+    assert ctrl.health_logs[0].pain_scale == 3
+
+    updated_payload = json.dumps(
+        {
+            "status": "updated",
+            "entry": {
+                "timestamp": "2026-12-29T10:00:00+00:00",
+                "note": "Pusing",
+                "pain_scale": 7,
+            },
+            "entries": [
+                {
+                    "timestamp": "2026-12-29T10:00:00+00:00",
+                    "note": "Pusing",
+                    "pain_scale": 7,
+                }
+            ],
+        }
+    )
+
+    def fake_turn(history, user_text, *, on_tool_result=None, on_gesture=None, **kwargs):
+        if on_tool_result:
+            on_tool_result("update_health_note", {"pain_scale": 7}, updated_payload)
+        if on_gesture:
+            on_gesture("nod")
+        return "Skala nyeri sudah diperbarui menjadi tujuh."
+
+    session = BaymaxSession(controller=ctrl, turn_fn=fake_turn)
+    outcome = session.run_user_turn("Saya bilang 7 bukan 3")
+
+    assert outcome.chest_screen == {"mode": "pain_scale", "pain_scale": 7}
+    assert ctrl.health_panel_open is True
+    assert ctrl.health_logs[0].pain_scale == 7
+
+    # When health panel is closed, update_health_note must NOT force-open the drawer.
+    ctrl.dismiss_health_panel(now=12.0)
+    assert ctrl.health_panel_open is False
+    session.run_user_turn("Perbarui lagi jadi 7")
+    assert ctrl.health_panel_open is False

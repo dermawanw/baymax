@@ -118,7 +118,7 @@ def extract_chest_screen_from_tool_result(
     raw_result: str,
 ) -> dict[str, object] | None:
     """Parse deterministic health tool JSON into a Baymax chest projection payload."""
-    if fn_name not in {"log_health_note", "calculate_bmi"}:
+    if fn_name not in {"log_health_note", "update_health_note", "calculate_bmi"}:
         return None
     try:
         payload = json.loads(raw_result)
@@ -127,9 +127,10 @@ def extract_chest_screen_from_tool_result(
     if not isinstance(payload, dict):
         return None
 
-    if fn_name == "log_health_note":
+    if fn_name in {"log_health_note", "update_health_note"}:
+        expected_status = "saved" if fn_name == "log_health_note" else "updated"
         entry = payload.get("entry")
-        if payload.get("status") != "saved" or not isinstance(entry, dict):
+        if payload.get("status") != expected_status or not isinstance(entry, dict):
             return None
         if "pain_scale" not in entry:
             return None

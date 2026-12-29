@@ -321,6 +321,10 @@ def test_chest_screen_rejects_non_finite_and_bool_and_clears_on_suppressed_or_er
     assert extract_chest_screen_from_tool_result(
         "log_health_note", '{"status": "saved", "entry": {"note": "missing pain"}}'
     ) is None
+    assert extract_chest_screen_from_tool_result(
+        "update_health_note",
+        '{"status": "updated", "entry": {"note": "Sakit kepala ringan", "pain_scale": 7}}',
+    ) == {"mode": "pain_scale", "pain_scale": 7}
 
     # Suppressed mid-turn tool result must NOT populate chest_screen.
     ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)

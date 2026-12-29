@@ -147,6 +147,20 @@ def normalize_indonesian_for_tts(text: str) -> str:
         out,
     )
 
+    # Numbered list markers ("tercatat: 1. ...", ". 2. ...", or leading "1. ") must NOT end a
+    # sentence with "satu."/"dua." because sentence splitting would strand them at the previous
+    # batch's tail. Convert them into smooth "Nomor satu, ..." item leads.
+    out = re.sub(
+        r":\s*(\d{1,2})\.\s+(?=[A-Za-z0-9])",
+        lambda m: f". Nomor {number_to_indonesian_words(int(m.group(1)))}, ",
+        out,
+    )
+    out = re.sub(
+        r"(?:^|(?<=[.!?]\s))(\d{1,2})\.\s+(?=[A-Za-z0-9])",
+        lambda m: f"Nomor {number_to_indonesian_words(int(m.group(1)))}, ",
+        out,
+    )
+
     # 24-hour clock times (08:30, 14:00) before colon replacement.
     out = re.sub(r"\b(\d{1,2}):(\d{2})\b", _spell_time_id, out)
 
