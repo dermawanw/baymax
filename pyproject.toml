@@ -34,6 +34,9 @@ vision = [
     "opencv-python-headless>=4.10.0",
     "pillow>=11.0.0",
 ]
+ui3d = [
+    "pywebview>=5.3",
+]
 
 [tool.uv]
-default-groups = ["dev", "voice", "vision"]
+default-groups = ["dev", "voice", "vision", "ui3d"]
