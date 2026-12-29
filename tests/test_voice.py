@@ -15,6 +15,7 @@ from baymax.voice import (
     is_minimize_command,
     is_vision_command,
     parse_args,
+    reply_asks_pain_scale,
     resolve_vision_images,
     run_voice_loop,
 )
@@ -527,5 +528,75 @@ def test_voice_main_fails_fast_when_pywebview_missing_without_starting_worker(mo
     out = capsys.readouterr().out
     assert "uv sync" in out
     assert "--ui-mode 2d" in out
+
+
+def test_reply_asks_pain_scale_and_voice_loop_emits_chest_screen_for_tools_and_pain_questions():
+    assert reply_asks_pain_scale("On a scale of one to ten, how would you rate your pain?") is True
+    assert reply_asks_pain_scale("Please rate your pain from 1 to 10.") is True
+    assert reply_asks_pain_scale("Could you share your pain scale?") is True
+    assert reply_asks_pain_scale("Drink plenty of water and rest.") is False
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    events_seen = []
+    orig_emit = ctrl.emit
+
+    def recording_emit(ev):
+        events_seen.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    transcripts = iter(
+        [
+            "My head hurts.",
+            "Log a headache pain scale 4.",
+            "Calculate my BMI 65 kg 172 cm.",
+            "Stop your system.",
+        ]
+    )
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            pass
+
+    def fake_turn(history, user_text, *, images=None, system_prompt="", on_tool_call=None, on_tool_result=None):
+        low = user_text.lower()
+        if "head hurts" in low:
+            return "On a scale of one to ten, how would you rate your pain?"
+        if "log a headache" in low and on_tool_result:
+            on_tool_result(
+                "log_health_note",
+                {"note": "Headache", "pain_scale": 4},
+                json.dumps({"status": "saved", "entry": {"timestamp": "2026-12-29T10:00:00+00:00", "note": "Headache", "pain_scale": 4}}),
+            )
+            return "I logged your headache at pain level 4."
+        if "bmi" in low and on_tool_result:
+            on_tool_result("calculate_bmi", {"weight_kg": 65, "height_cm": 172}, json.dumps({"bmi": 21.97, "unit": "kg/m^2"}))
+            return "Your BMI is 21.97."
+        return "Okay."
+
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=parse_args(["--manual", "--ui"]),
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=fake_turn,
+    )
+
+    assert any(ev.chest_screen == {"mode": "pain_scale", "pain_scale": None} for ev in events_seen)
+    assert any(ev.chest_screen == {"mode": "pain_scale", "pain_scale": 4} for ev in events_seen)
+    assert any(ev.chest_screen == {"mode": "bmi", "bmi": 21.97, "unit": "kg/m^2"} for ev in events_seen)
+
 
 

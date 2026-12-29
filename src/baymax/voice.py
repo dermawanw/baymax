@@ -4,7 +4,13 @@ import re
 import threading
 import time
 from baymax.brain import run_turn
-from baymax.state import BaymaxState, OverlayController, UIEvent, parse_health_logs_tool_result
+from baymax.state import (
+    BaymaxState,
+    OverlayController,
+    UIEvent,
+    extract_chest_screen_from_tool_result,
+    parse_health_logs_tool_result,
+)
 from baymax.vision import VisionError, capture_webcam_bytes
 from baymax.wake import DEFAULT_THRESHOLD, get_default_wake_model
 
@@ -172,6 +178,18 @@ def is_minimize_command(text: str) -> bool:
     return False
 
 
+_PAIN_QUESTION_RE = re.compile(
+    r"\b(?:scale of (?:one|1) to (?:ten|10)|rate your pain|pain scale|1 to 10)\b"
+)
+
+
+def reply_asks_pain_scale(text: str) -> bool:
+    normalized = _normalize_command(text)
+    if not normalized:
+        return False
+    return bool(_PAIN_QUESTION_RE.search(normalized))
+
+
 def is_vision_command(text: str) -> bool:
     normalized = _normalize_command(text)
     if not normalized or _NON_VISUAL_LOOK_RE.search(normalized):
@@ -289,6 +307,7 @@ def run_voice_loop(
     history: list[dict] = []
     first_turn = True
     hold_error = False
+    turn_tool_screen = [False]
 
     def _on_tool_call(fn_name: str, _tool_args: dict) -> None:
         if fn_name == "get_recent_health_logs":
@@ -311,6 +330,14 @@ def run_voice_loop(
                     health_logs=entries if error is None else None,
                     health_logs_error=error,
                 ),
+            )
+            return
+        screen = extract_chest_screen_from_tool_result(fn_name, result)
+        if screen is not None:
+            turn_tool_screen[0] = True
+            _emit_ui(
+                controller,
+                UIEvent(BaymaxState.THINKING, subtitle="Thinking", chest_screen=screen),
             )
 
     try:
@@ -338,7 +365,11 @@ def run_voice_loop(
 
             first_turn = False
             hold_error = False
-            _emit_ui(controller, UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
+            turn_tool_screen[0] = False
+            _emit_ui(
+                controller,
+                UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True, clear_chest_screen=True),
+            )
             audio = stt.record_vad(stop_event=stop_event)
             if stop_event is not None and stop_event.is_set():
                 break
@@ -427,7 +458,15 @@ def run_voice_loop(
             print(f"Baymax : {spoken} ({time.perf_counter() - t1:.1f}s)\n")
 
             if spoken:
-                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=spoken[:64]))
+                speaking_screen = (
+                    {"mode": "pain_scale", "pain_scale": None}
+                    if (not turn_tool_screen[0] and reply_asks_pain_scale(spoken))
+                    else None
+                )
+                _emit_ui(
+                    controller,
+                    UIEvent(BaymaxState.SPEAKING, subtitle=spoken[:64], chest_screen=speaking_screen),
+                )
                 tts.speak(spoken)
             _emit_ui(controller, UIEvent(BaymaxState.IDLE))
     except KeyboardInterrupt:

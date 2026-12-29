@@ -32,6 +32,46 @@ class UIEvent:
     shutdown: bool = False
     minimize_window: bool = False
     summon: bool = False
+    chest_screen: dict[str, object] | None = None
+    clear_chest_screen: bool = False
+
+
+def extract_chest_screen_from_tool_result(
+    fn_name: str,
+    raw_result: str,
+) -> dict[str, object] | None:
+    """Parse deterministic health tool JSON into a Baymax chest projection payload."""
+    if fn_name not in {"log_health_note", "calculate_bmi"}:
+        return None
+    try:
+        payload = json.loads(raw_result)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    if fn_name == "log_health_note":
+        entry = payload.get("entry")
+        if payload.get("status") != "saved" or not isinstance(entry, dict):
+            return None
+        try:
+            pain = max(0, min(10, int(entry.get("pain_scale", 0))))
+        except (TypeError, ValueError):
+            return None
+        return {"mode": "pain_scale", "pain_scale": pain}
+
+    if fn_name == "calculate_bmi":
+        raw_bmi = payload.get("bmi")
+        try:
+            bmi_val = float(raw_bmi)
+        except (TypeError, ValueError):
+            return None
+        if bmi_val <= 0:
+            return None
+        unit = str(payload.get("unit") or "kg/m^2")
+        return {"mode": "bmi", "bmi": round(bmi_val, 2), "unit": unit}
+
+    return None
 
 
 def parse_health_logs_tool_result(
@@ -85,6 +125,7 @@ class OverlayController:
         self.health_logs_loading: bool = False
         self.health_logs: tuple[HealthLogEntry, ...] = ()
         self.health_logs_error: str | None = None
+        self.chest_screen: dict[str, object] | None = None
         self.hide_deadline: float | None = None
         self.shutdown_requested: bool = False
 
@@ -100,6 +141,7 @@ class OverlayController:
         self.manual_open = False
         self.health_panel_open = False
         self.health_logs_loading = False
+        self.chest_screen = None
         self.hide_deadline = None
         self.visible = False
 
@@ -126,6 +168,7 @@ class OverlayController:
                 for item in self.health_logs
             ],
             "health_logs_error": self.health_logs_error,
+            "chest_screen": dict(self.chest_screen) if self.chest_screen is not None else None,
             "shutdown_requested": self.shutdown_requested,
         }
 
@@ -139,6 +182,11 @@ class OverlayController:
         if event.minimize_window:
             self.request_minimize(now)
             return
+
+        if event.clear_chest_screen or (event.state is BaymaxState.IDLE and event.chest_screen is None):
+            self.chest_screen = None
+        if event.chest_screen is not None:
+            self.chest_screen = dict(event.chest_screen)
 
         if event.summon or (
             event.state is BaymaxState.LISTENING and prev_state is BaymaxState.IDLE

@@ -4,6 +4,7 @@ from baymax.state import (
     HealthLogEntry,
     OverlayController,
     UIEvent,
+    extract_chest_screen_from_tool_result,
     parse_health_logs_tool_result,
 )
 
@@ -254,5 +255,59 @@ def test_controller_suppressed_health_tool_does_not_leak_panel_into_next_turn_an
     ctrl.drain(now=17.0)
     ctrl.dismiss_health_panel(now=18.0, defer_hide=True)
     assert ctrl.hide_deadline == 21.0
+
+
+def test_extract_chest_screen_from_tool_result_and_controller_lifecycle():
+    pain_payload = json.dumps(
+        {
+            "status": "saved",
+            "entry": {
+                "timestamp": "2026-12-29T10:00:00+00:00",
+                "note": "Headache",
+                "pain_scale": 6,
+            },
+        }
+    )
+    assert extract_chest_screen_from_tool_result("log_health_note", pain_payload) == {
+        "mode": "pain_scale",
+        "pain_scale": 6,
+    }
+
+    bmi_payload = json.dumps({"bmi": 21.97, "unit": "kg/m^2"})
+    assert extract_chest_screen_from_tool_result("calculate_bmi", bmi_payload) == {
+        "mode": "bmi",
+        "bmi": 21.97,
+        "unit": "kg/m^2",
+    }
+
+    assert extract_chest_screen_from_tool_result("calculate_bmi", "Error: berat dan tinggi harus > 0") is None
+    assert extract_chest_screen_from_tool_result("get_recent_health_logs", "{}") is None
+    assert extract_chest_screen_from_tool_result("log_health_note", "{bad-json") is None
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=1.0)
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+    ctrl.emit(UIEvent(BaymaxState.THINKING, chest_screen={"mode": "pain_scale", "pain_scale": 4}))
+    ctrl.drain(now=2.0)
+    assert ctrl.to_snapshot()["chest_screen"] == {"mode": "pain_scale", "pain_scale": 4}
+
+    # Stays active while Baymax speaks the result.
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, subtitle="Logged your headache."))
+    ctrl.drain(now=3.0)
+    assert ctrl.to_snapshot()["chest_screen"] == {"mode": "pain_scale", "pain_scale": 4}
+
+    # Returning to IDLE clears the transient chest screen.
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=4.0)
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+    # Explicit minimize also clears chest screen.
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, chest_screen={"mode": "bmi", "bmi": 22.0, "unit": "kg/m^2"}))
+    ctrl.drain(now=5.0)
+    ctrl.request_minimize(now=6.0)
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
 
 
