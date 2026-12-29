@@ -12,8 +12,11 @@ DEFAULT_ID_VOICE = Path("data/baymax_indo.wav")
 DEFAULT_ID_CONFIG = "hf://anak10thn/pocket-tts-indonesian/indonesian_6l.yaml"
 DEFAULT_ID_EOS_THRESHOLD = -6.0
 DEFAULT_ID_PROMPT_SECONDS = 10.0
+DEFAULT_ID_SPEED = 0.85
+DEFAULT_ID_SENTENCE_PAUSE_S = 0.35
 
 _TOKEN_RE = re.compile(r"[a-zA-Z']+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[^\s])")
 
 _ID_MARKERS = frozenset(
     {
@@ -249,6 +252,60 @@ def load_audio_prompt_tensor(
     return tensor
 
 
+def split_speech_sentences(text: str) -> list[str]:
+    """Split text into sentences on punctuation followed by whitespace without splitting decimals."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return []
+    return [part.strip() for part in _SENTENCE_SPLIT_RE.split(cleaned) if part.strip()]
+
+
+def time_stretch_audio(samples: Any, sample_rate: int, speed: float) -> Any:
+    """Pitch-preserving speech tempo adjustment via PyAV FFmpeg atempo (WSOLA)."""
+    import numpy as np
+
+    arr = np.ascontiguousarray(np.asarray(samples, dtype=np.float32).reshape(-1))
+    if arr.size == 0 or abs(float(speed) - 1.0) <= 1e-3:
+        return arr
+
+    clamped = max(0.5, min(2.0, float(speed)))
+    try:
+        import av
+    except ImportError:
+        return arr
+
+    graph = av.filter.Graph()
+    abuffer = graph.add(
+        "abuffer",
+        time_base=f"1/{int(sample_rate)}",
+        sample_rate=str(int(sample_rate)),
+        sample_fmt="flt",
+        channel_layout="mono",
+    )
+    atempo = graph.add("atempo", f"{clamped:.4f}")
+    abuffersink = graph.add("abuffersink")
+    abuffer.link_to(atempo)
+    atempo.link_to(abuffersink)
+    graph.configure()
+
+    frame = av.AudioFrame.from_ndarray(arr.reshape(1, -1), format="flt", layout="mono")
+    frame.sample_rate = int(sample_rate)
+    frame.pts = 0
+    abuffer.push(frame)
+    abuffer.push(None)
+
+    chunks = []
+    while True:
+        try:
+            out = abuffersink.pull()
+            chunks.append(out.to_ndarray().reshape(-1))
+        except (av.error.EOFError, av.BlockingIOError):
+            break
+    if not chunks:
+        return arr
+    return np.ascontiguousarray(np.concatenate(chunks).astype(np.float32, copy=False))
+
+
 def _default_play(audio_np: Any, sample_rate: int) -> None:
     import sounddevice as sd
 
@@ -265,6 +322,8 @@ class BaymaxTTS:
         *,
         id_voice_path: Path | None = DEFAULT_ID_VOICE,
         id_config: str = DEFAULT_ID_CONFIG,
+        id_speed: float = DEFAULT_ID_SPEED,
+        id_sentence_pause_s: float = DEFAULT_ID_SENTENCE_PAUSE_S,
         quantize: bool = False,
         play_fn: Callable[[Any, int], None] = _default_play,
     ) -> None:
@@ -275,6 +334,8 @@ class BaymaxTTS:
             raise FileNotFoundError(f"Audio referensi tidak ditemukan: {voice_path}")
 
         self._play_fn = play_fn
+        self.id_speed = float(id_speed)
+        self.id_sentence_pause_s = max(0.0, float(id_sentence_pause_s))
         self.model = TTSModel.load_model(temp=0.9, quantize=quantize)
         self.sample_rate = int(self.model.sample_rate)
         en_prompt = load_audio_prompt_tensor(voice_path, self.sample_rate, truncate=True)
@@ -321,6 +382,27 @@ class BaymaxTTS:
             return
         lang = language or detect_speech_language(cleaned)
         if lang == "id" and self.has_indonesian:
+            id_speed = float(getattr(self, "id_speed", 1.0))
+            pause_s = max(0.0, float(getattr(self, "id_sentence_pause_s", 0.0)))
+            if pause_s > 0.0 or abs(id_speed - 1.0) > 1e-3:
+                import numpy as np
+
+                sentences = split_speech_sentences(cleaned)
+                pause = (
+                    np.zeros(int(self.id_sample_rate * pause_s), dtype=np.float32)
+                    if pause_s > 0.0
+                    else None
+                )
+                parts = []
+                for idx, sentence in enumerate(sentences):
+                    if idx > 0 and pause is not None and pause.size > 0:
+                        parts.append(pause)
+                    raw_chunk = self.id_model.generate_audio(self.id_voice_state, sentence).numpy()
+                    parts.append(time_stretch_audio(raw_chunk, self.id_sample_rate, id_speed))
+                combined = np.concatenate(parts) if len(parts) > 1 else parts[0]
+                self._play_fn(combined, self.id_sample_rate)
+                return
+
             audio = self.id_model.generate_audio(self.id_voice_state, cleaned)
             self._play_fn(audio.numpy(), self.id_sample_rate)
             return

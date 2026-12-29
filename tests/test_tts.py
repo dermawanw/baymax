@@ -102,3 +102,37 @@ def test_baymax_tts_routes_indonesian_and_english_voices():
     assert len(tts.model.calls) == 2
     assert DEFAULT_ID_VOICE == Path("data/baymax_indo.wav")
     assert "anak10thn/pocket-tts-indonesian" in DEFAULT_ID_CONFIG
+
+
+def test_split_speech_sentences_preserves_decimals_and_splits_cleanly():
+    from baymax.tts import split_speech_sentences
+
+    assert split_speech_sentences(
+        "BMI Anda 21.97 kg/m^2. Istirahat cukup ya! Apakah ada nyeri?"
+    ) == [
+        "BMI Anda 21.97 kg/m^2.",
+        "Istirahat cukup ya!",
+        "Apakah ada nyeri?",
+    ]
+    assert split_speech_sentences("   ") == []
+    assert split_speech_sentences("Halo Baymax") == ["Halo Baymax"]
+
+
+def test_time_stretch_audio_and_indonesian_calm_pacing():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("av")
+    from baymax.tts import DEFAULT_ID_SENTENCE_PAUSE_S, DEFAULT_ID_SPEED, time_stretch_audio
+
+    assert 0.80 <= DEFAULT_ID_SPEED <= 0.90
+    assert 0.20 <= DEFAULT_ID_SENTENCE_PAUSE_S <= 0.50
+
+    sr = 24000
+    t = np.arange(sr, dtype=np.float32) / sr
+    tone = (0.3 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+
+    unchanged = time_stretch_audio(tone, sr, speed=1.0)
+    assert len(unchanged) == len(tone)
+
+    slower = time_stretch_audio(tone, sr, speed=DEFAULT_ID_SPEED)
+    assert np.isfinite(slower).all()
+    assert len(slower) > int(len(tone) * 1.10)
