@@ -1087,318 +1087,358 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
             strip.action_slot = action.slots[0]
         track.mute = False
 
-    # Axis signs verified visually in Blender 5.2 renders:
-    # - L arm (+X, viewer right): UpperArm_L rot_z > 0 swings OUTWARD away from belly; rot_z < 0 inward
-    # - R arm (-X, viewer left):  UpperArm_R rot_z < 0 swings OUTWARD away from belly; rot_z > 0 inward
+    # Axis signs verified visually in Blender 5.2 renders & matched to Big Hero 6 video (00:00-00:29):
+    # - L arm (+X, viewer right): UpperArm_L rot_z > 0 swings OUTWARD; rot_z < 0 inward
+    # - R arm (-X, viewer left):  UpperArm_R rot_z < 0 swings OUTWARD; rot_z > 0 inward
     # - UpperArm/Forearm rot_x > 0 lifts arm FORWARD & UP toward viewer (-Y)
-    # - Forearm rot_y turns palm toward viewer: R hand rot_y > 0 opens palm forward; L hand rot_y < 0 opens palm forward
+    # - Forearm rot_y turns palm toward viewer: R hand rot_y > 0 opens palm flat forward; L hand rot_y < 0 opens forward
     # - Fingers: L hand rot_z > 0 opens/splays outward, rot_z < 0 curls inward;
     #            R hand rot_z < 0 opens/splays outward, rot_z > 0 curls inward
 
-    # 1. Idle (120 frames = 4.0s): soft left-right marshmallow sway + calm breath + open relaxed drifting arms/fingers
+    # 1. Idle (150 frames = 5.0s): slow plush inflatable left-right sway + calm heavy arms + soft finger relaxation
     idle_center = _merge_poses(
         {
-            "UpperArm_L": {"rot": (3.0, 0.0, 4.0)},
-            "Forearm_L": {"rot": (4.0, -4.0, 2.0)},
-            "Hand_L": {"rot": (0.0, 0.0, 4.0)},
-            "UpperArm_R": {"rot": (3.0, 0.0, -4.0)},
-            "Forearm_R": {"rot": (4.0, 4.0, -2.0)},
-            "Hand_R": {"rot": (0.0, 0.0, -4.0)},
+            "UpperArm_L": {"rot": (2.0, 0.0, 2.5)},
+            "Forearm_L": {"rot": (3.0, -3.0, 1.5)},
+            "Hand_L": {"rot": (0.0, 0.0, 2.5)},
+            "UpperArm_R": {"rot": (2.0, 0.0, -2.5)},
+            "Forearm_R": {"rot": (3.0, 3.0, -1.5)},
+            "Hand_R": {"rot": (0.0, 0.0, -2.5)},
         },
-        _fingers_pose("L", thumb=(4.0, 0.0, 4.0), index=(0.0, 0.0, -4.0), middle=(0.0, 0.0, -6.0), ring=(0.0, 0.0, -8.0)),
-        _fingers_pose("R", thumb=(4.0, 0.0, -4.0), index=(0.0, 0.0, 4.0), middle=(0.0, 0.0, 6.0), ring=(0.0, 0.0, 8.0)),
+        _fingers_pose("L", thumb=(3.0, 0.0, 2.0), index=(0.0, 0.0, -5.0), middle=(0.0, 0.0, -7.0), ring=(0.0, 0.0, -9.0)),
+        _fingers_pose("R", thumb=(3.0, 0.0, -2.0), index=(0.0, 0.0, 5.0), middle=(0.0, 0.0, 7.0), ring=(0.0, 0.0, 9.0)),
     )
     idle_left = _merge_poses(
-        _sway_pose(-0.032, -3.6),
+        _sway_pose(-0.028, -3.2),
         {
-            "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.020, 1.010, 1.020)},
-            "Chest": {"rot": (-1.2, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
-            "UpperArm_L": {"rot": (6.0, 0.0, 10.0)},
-            "Forearm_L": {"rot": (8.0, -10.0, 4.0)},
-            "Hand_L": {"rot": (4.0, 0.0, 8.0)},
-            "UpperArm_R": {"rot": (2.0, 0.0, -4.0)},
-            "Forearm_R": {"rot": (5.0, 4.0, -2.0)},
-            "Hand_R": {"rot": (2.0, 0.0, -4.0)},
+            "Spine": {"rot": (-1.0, 0.0, 0.0), "scale": (1.018, 1.009, 1.018)},
+            "Chest": {"rot": (-1.0, 0.0, 0.0), "scale": (1.020, 1.009, 1.020)},
+            "UpperArm_L": {"rot": (4.5, 0.0, 7.0)},
+            "Forearm_L": {"rot": (6.0, -7.0, 2.5)},
+            "Hand_L": {"rot": (2.5, 0.0, 5.0)},
+            "UpperArm_R": {"rot": (1.5, 0.0, -2.5)},
+            "Forearm_R": {"rot": (3.5, 3.0, -1.5)},
+            "Hand_R": {"rot": (1.5, 0.0, -2.5)},
         },
-        _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 8.0)),
-        _fingers_pose("R", thumb=(3.0, 0.0, -3.0), index=(0.0, 0.0, 8.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 12.0)),
+        _fingers_pose("L", thumb=(8.0, 0.0, 7.0), index=(0.0, 0.0, 6.0), middle=(0.0, 0.0, 4.0), ring=(0.0, 0.0, 2.0)),
+        _fingers_pose("R", thumb=(2.0, 0.0, -2.0), index=(0.0, 0.0, 8.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 12.0)),
     )
     idle_right = _merge_poses(
-        _sway_pose(0.032, 3.6),
+        _sway_pose(0.028, 3.2),
         {
-            "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.020, 1.010, 1.020)},
-            "Chest": {"rot": (-1.2, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
-            "UpperArm_L": {"rot": (2.0, 0.0, 4.0)},
-            "Forearm_L": {"rot": (5.0, -4.0, 2.0)},
-            "Hand_L": {"rot": (2.0, 0.0, 4.0)},
-            "UpperArm_R": {"rot": (6.0, 0.0, -10.0)},
-            "Forearm_R": {"rot": (8.0, 10.0, -4.0)},
-            "Hand_R": {"rot": (4.0, 0.0, -8.0)},
+            "Spine": {"rot": (-1.0, 0.0, 0.0), "scale": (1.018, 1.009, 1.018)},
+            "Chest": {"rot": (-1.0, 0.0, 0.0), "scale": (1.020, 1.009, 1.020)},
+            "UpperArm_L": {"rot": (1.5, 0.0, 2.5)},
+            "Forearm_L": {"rot": (3.5, -3.0, 1.5)},
+            "Hand_L": {"rot": (1.5, 0.0, 2.5)},
+            "UpperArm_R": {"rot": (4.5, 0.0, -7.0)},
+            "Forearm_R": {"rot": (6.0, 7.0, -2.5)},
+            "Hand_R": {"rot": (2.5, 0.0, -5.0)},
         },
-        _fingers_pose("L", thumb=(3.0, 0.0, 3.0), index=(0.0, 0.0, -8.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -12.0)),
-        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -8.0)),
+        _fingers_pose("L", thumb=(2.0, 0.0, 2.0), index=(0.0, 0.0, -8.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -12.0)),
+        _fingers_pose("R", thumb=(8.0, 0.0, -7.0), index=(0.0, 0.0, -6.0), middle=(0.0, 0.0, -4.0), ring=(0.0, 0.0, -2.0)),
     )
     make_clip(
         "Idle",
-        120,
+        150,
         [
             (1, idle_center),
-            (31, idle_left),
-            (61, idle_center),
-            (91, idle_right),
-            (120, idle_center),
-        ],
-        blink_frames=[64],
-    )
-
-    # 2. Listening (96 frames = 3.2s): attentive lean + gentle left-right sway + curious head tilt + open welcoming palms/fingers
-    listen_l = _merge_poses(
-        _sway_pose(-0.028, -3.4),
-        {
-            "Spine": {"rot": (3.5, 0.0, 0.0), "scale": (1.014, 1.007, 1.014)},
-            "Chest": {"rot": (2.5, 0.0, 0.0)},
-            "Head": {"rot": (-2.0, 3.0, 9.5)},
-            "UpperArm_L": {"rot": (16.0, 0.0, 14.0)},
-            "Forearm_L": {"rot": (20.0, -24.0, 6.0)},
-            "Hand_L": {"rot": (6.0, -8.0, 10.0)},
-            "UpperArm_R": {"rot": (12.0, 0.0, -12.0)},
-            "Forearm_R": {"rot": (16.0, 20.0, -4.0)},
-            "Hand_R": {"rot": (4.0, 6.0, -8.0)},
-        },
-        _fingers_pose("L", thumb=(14.0, 0.0, 12.0), index=(0.0, 0.0, 18.0), middle=(0.0, 0.0, 16.0), ring=(0.0, 0.0, 12.0)),
-        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -14.0), middle=(0.0, 0.0, -12.0), ring=(0.0, 0.0, -10.0)),
-    )
-    listen_r = _merge_poses(
-        _sway_pose(0.028, 3.4),
-        {
-            "Spine": {"rot": (4.2, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
-            "Chest": {"rot": (3.0, 0.0, 0.0), "scale": (1.018, 1.008, 1.018)},
-            "Head": {"rot": (-1.5, -2.5, 11.5)},
-            "UpperArm_L": {"rot": (12.0, 0.0, 12.0)},
-            "Forearm_L": {"rot": (16.0, -20.0, 4.0)},
-            "Hand_L": {"rot": (4.0, -6.0, 8.0)},
-            "UpperArm_R": {"rot": (16.0, 0.0, -14.0)},
-            "Forearm_R": {"rot": (20.0, 24.0, -6.0)},
-            "Hand_R": {"rot": (6.0, 8.0, -10.0)},
-        },
-        _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 14.0), middle=(0.0, 0.0, 12.0), ring=(0.0, 0.0, 10.0)),
-        _fingers_pose("R", thumb=(14.0, 0.0, -12.0), index=(0.0, 0.0, -18.0), middle=(0.0, 0.0, -16.0), ring=(0.0, 0.0, -12.0)),
-    )
-    make_clip(
-        "Listening",
-        96,
-        [
-            (1, listen_l),
-            (49, listen_r),
-            (96, listen_l),
-        ],
-        blink_frames=[74],
-    )
-
-    # 3. Looking (96 frames = 3.2s): subtle peering sway synchronized with left-right visual scan (chest clear!)
-    look_center = _merge_poses(
-        {
-            "Spine": {"rot": (2.2, 0.0, 0.0)},
-            "Chest": {"rot": (1.5, 0.0, 0.0)},
-            "Head": {"rot": (-1.5, 0.0, 0.0)},
-            "UpperArm_L": {"rot": (10.0, 0.0, 11.0)},
-            "Forearm_L": {"rot": (14.0, -16.0, 4.0)},
-            "Hand_L": {"rot": (4.0, 0.0, 8.0)},
-            "UpperArm_R": {"rot": (10.0, 0.0, -11.0)},
-            "Forearm_R": {"rot": (14.0, 16.0, -4.0)},
-            "Hand_R": {"rot": (4.0, 0.0, -8.0)},
-        },
-        _fingers_pose("L", thumb=(10.0, 0.0, 8.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 8.0)),
-        _fingers_pose("R", thumb=(10.0, 0.0, -8.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -8.0)),
-    )
-    look_left = _merge_poses(
-        _sway_pose(-0.036, -4.0),
-        {
-            "Spine": {"rot": (2.5, 3.5, 0.0), "scale": (1.014, 1.007, 1.014)},
-            "Chest": {"rot": (2.0, 4.0, 0.0)},
-            "Head": {"rot": (-2.5, 16.0, 3.5)},
-            "UpperArm_L": {"rot": (14.0, 0.0, 15.0)},
-            "Forearm_L": {"rot": (18.0, -20.0, 6.0)},
-            "Hand_L": {"rot": (6.0, 0.0, 12.0)},
-            "UpperArm_R": {"rot": (8.0, 0.0, -9.0)},
-            "Forearm_R": {"rot": (10.0, 12.0, -3.0)},
-        },
-        _fingers_pose("L", thumb=(14.0, 0.0, 10.0), index=(0.0, 0.0, 16.0), middle=(0.0, 0.0, 14.0), ring=(0.0, 0.0, 10.0)),
-        _fingers_pose("R", thumb=(6.0, 0.0, -6.0), index=(0.0, 0.0, -6.0), middle=(0.0, 0.0, -4.0), ring=(0.0, 0.0, -2.0)),
-    )
-    look_right = _merge_poses(
-        _sway_pose(0.036, 4.0),
-        {
-            "Spine": {"rot": (2.5, -3.5, 0.0), "scale": (1.014, 1.007, 1.014)},
-            "Chest": {"rot": (2.0, -4.0, 0.0)},
-            "Head": {"rot": (-2.5, -16.0, -3.5)},
-            "UpperArm_L": {"rot": (8.0, 0.0, 9.0)},
-            "Forearm_L": {"rot": (10.0, -12.0, 3.0)},
-            "UpperArm_R": {"rot": (14.0, 0.0, -15.0)},
-            "Forearm_R": {"rot": (18.0, 20.0, -6.0)},
-            "Hand_R": {"rot": (6.0, 0.0, -12.0)},
-        },
-        _fingers_pose("L", thumb=(6.0, 0.0, 6.0), index=(0.0, 0.0, 6.0), middle=(0.0, 0.0, 4.0), ring=(0.0, 0.0, 2.0)),
-        _fingers_pose("R", thumb=(14.0, 0.0, -10.0), index=(0.0, 0.0, -16.0), middle=(0.0, 0.0, -14.0), ring=(0.0, 0.0, -10.0)),
-    )
-    make_clip(
-        "Looking",
-        96,
-        [
-            (1, look_center),
-            (25, look_left),
-            (49, look_center),
-            (73, look_right),
-            (96, look_center),
-        ],
-        blink_frames=[49],
-    )
-
-    # 4. Thinking (108 frames = 3.6s): calm rocking left-right sway + right hand lifted beside chest with staggered finger ripple
-    think_a = _merge_poses(
-        _sway_pose(-0.032, -3.8),
-        {
-            "Spine": {"rot": (-1.0, 0.0, 0.0)},
-            "Chest": {"rot": (-1.2, 0.0, 0.0)},
-            "Head": {"rot": (-6.0, 6.0, -8.5)},
-            "UpperArm_R": {"rot": (34.0, 0.0, -18.0)},
-            "Forearm_R": {"rot": (40.0, 26.0, 8.0)},
-            "Hand_R": {"rot": (12.0, 12.0, -8.0)},
-            "UpperArm_L": {"rot": (8.0, 0.0, 10.0)},
-            "Forearm_L": {"rot": (12.0, -14.0, 3.0)},
-            "Hand_L": {"rot": (4.0, 0.0, 6.0)},
-        },
-        _fingers_pose("R", thumb=(12.0, 0.0, -10.0), index=(0.0, 0.0, -20.0), middle=(0.0, 0.0, 16.0), ring=(0.0, 0.0, 22.0)),
-        _fingers_pose("L", thumb=(6.0, 0.0, 6.0), index=(0.0, 0.0, -8.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -12.0)),
-    )
-    think_mid = _merge_poses(
-        _sway_pose(0.032, 3.8),
-        {
-            "Spine": {"rot": (-1.8, 0.0, 0.0), "scale": (1.018, 1.009, 1.018)},
-            "Chest": {"rot": (-1.8, 0.0, 0.0), "scale": (1.018, 1.009, 1.018)},
-            "Head": {"rot": (-8.0, 9.0, -10.5)},
-            "UpperArm_R": {"rot": (40.0, 0.0, -22.0)},
-            "Forearm_R": {"rot": (46.0, 34.0, 12.0)},
-            "Hand_R": {"rot": (16.0, 16.0, 6.0)},
-            "UpperArm_L": {"rot": (12.0, 0.0, 13.0)},
-            "Forearm_L": {"rot": (16.0, -18.0, 5.0)},
-            "Hand_L": {"rot": (6.0, 0.0, 10.0)},
-        },
-        _fingers_pose("R", thumb=(16.0, 0.0, -16.0), index=(0.0, 0.0, 14.0), middle=(0.0, 0.0, -20.0), ring=(0.0, 0.0, -16.0)),
-        _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 8.0)),
-    )
-    think_c = _merge_poses(
-        _sway_pose(0.0, 0.0),
-        {
-            "Spine": {"rot": (-1.4, 0.0, 0.0), "scale": (1.010, 1.005, 1.010)},
-            "Head": {"rot": (-7.0, 7.0, -9.0)},
-            "UpperArm_R": {"rot": (37.0, 0.0, -20.0)},
-            "Forearm_R": {"rot": (43.0, 30.0, 10.0)},
-            "Hand_R": {"rot": (14.0, 14.0, -2.0)},
-            "UpperArm_L": {"rot": (10.0, 0.0, 11.0)},
-            "Forearm_L": {"rot": (14.0, -16.0, 4.0)},
-        },
-        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -12.0), ring=(0.0, 0.0, 18.0)),
-        _fingers_pose("L", thumb=(8.0, 0.0, 8.0), index=(0.0, 0.0, 4.0), middle=(0.0, 0.0, 2.0), ring=(0.0, 0.0, -4.0)),
-    )
-    make_clip(
-        "Thinking",
-        108,
-        [
-            (1, think_a),
-            (36, think_c),
-            (60, think_mid),
-            (84, think_c),
-            (108, think_a),
-        ],
-    )
-
-    # 5. Speaking (96 frames = 3.2s): wide open friendly Big Hero 6 wave beside shoulder + palm forward + splayed waving fingers + clear chest screen!
-    speak_wave_out = _merge_poses(
-        _sway_pose(-0.038, -4.4),
-        {
-            "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.015, 1.007, 1.015)},
-            "Chest": {"rot": (-1.0, 2.5, 0.0)},
-            "Head": {"rot": (1.0, -2.5, 5.5)},
-            "Shoulder_R": {"rot": (6.0, 0.0, -12.0)},
-            "UpperArm_R": {"rot": (52.0, 0.0, -32.0)},
-            "Forearm_R": {"rot": (50.0, 46.0, -14.0)},
-            "Hand_R": {"rot": (10.0, 16.0, -18.0)},
-            "Shoulder_L": {"rot": (4.0, 0.0, 8.0)},
-            "UpperArm_L": {"rot": (18.0, 0.0, 18.0)},
-            "Forearm_L": {"rot": (22.0, -30.0, 8.0)},
-            "Hand_L": {"rot": (8.0, -12.0, 14.0)},
-        },
-        _fingers_pose("R", thumb=(18.0, 0.0, -18.0), index=(0.0, 0.0, -24.0), middle=(0.0, 0.0, -22.0), ring=(0.0, 0.0, -18.0)),
-        _fingers_pose("L", thumb=(12.0, 0.0, 12.0), index=(0.0, 0.0, 18.0), middle=(0.0, 0.0, 16.0), ring=(0.0, 0.0, 12.0)),
-    )
-    speak_wave_in = _merge_poses(
-        _sway_pose(0.038, 4.4),
-        {
-            "Spine": {"rot": (-2.0, 0.0, 0.0), "scale": (1.024, 1.012, 1.024)},
-            "Chest": {"rot": (-1.5, -2.5, 0.0), "scale": (1.020, 1.010, 1.020)},
-            "Head": {"rot": (-1.8, 2.5, -4.0)},
-            "Shoulder_R": {"rot": (8.0, 0.0, -14.0)},
-            "UpperArm_R": {"rot": (58.0, 0.0, -36.0)},
-            "Forearm_R": {"rot": (56.0, 52.0, 12.0)},
-            "Hand_R": {"rot": (14.0, 18.0, 14.0)},
-            "Shoulder_L": {"rot": (6.0, 0.0, 10.0)},
-            "UpperArm_L": {"rot": (24.0, 0.0, 22.0)},
-            "Forearm_L": {"rot": (28.0, -36.0, -6.0)},
-            "Hand_L": {"rot": (12.0, -14.0, -8.0)},
-        },
-        _fingers_pose("R", thumb=(12.0, 0.0, -12.0), index=(0.0, 0.0, -10.0), middle=(0.0, 0.0, -8.0), ring=(0.0, 0.0, -6.0)),
-        _fingers_pose("L", thumb=(16.0, 0.0, 16.0), index=(0.0, 0.0, 24.0), middle=(0.0, 0.0, 22.0), ring=(0.0, 0.0, 18.0)),
-    )
-    make_clip(
-        "Speaking",
-        96,
-        [
-            (1, speak_wave_out),
-            (25, speak_wave_in),
-            (49, speak_wave_out),
-            (73, speak_wave_in),
-            (96, speak_wave_out),
+            (38, idle_left),
+            (76, idle_center),
+            (114, idle_right),
+            (150, idle_center),
         ],
         blink_frames=[78],
     )
 
-    # 6. Error (96 frames = 3.2s): comforting left-right sway + gentle head shake + open palms outward/upward
+    # 2. Listening (120 frames = 4.0s): calm inquisitive head tilt (00:06 style) + soft plush sway + gentle open hands at sides
+    listen_l = _merge_poses(
+        _sway_pose(-0.024, -2.8),
+        {
+            "Spine": {"rot": (3.0, 0.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+            "Chest": {"rot": (2.2, 0.0, 0.0)},
+            "Head": {"rot": (2.5, 2.0, 8.5)},
+            "UpperArm_L": {"rot": (9.0, 0.0, 9.0)},
+            "Forearm_L": {"rot": (12.0, -16.0, 4.0)},
+            "Hand_L": {"rot": (4.0, -5.0, 8.0)},
+            "UpperArm_R": {"rot": (7.0, 0.0, -8.0)},
+            "Forearm_R": {"rot": (10.0, 14.0, -3.0)},
+            "Hand_R": {"rot": (3.0, 4.0, -6.0)},
+        },
+        _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 8.0)),
+        _fingers_pose("R", thumb=(8.0, 0.0, -8.0), index=(0.0, 0.0, -10.0), middle=(0.0, 0.0, -8.0), ring=(0.0, 0.0, -6.0)),
+    )
+    listen_r = _merge_poses(
+        _sway_pose(0.024, 2.8),
+        {
+            "Spine": {"rot": (3.6, 0.0, 0.0), "scale": (1.020, 1.009, 1.020)},
+            "Chest": {"rot": (2.6, 0.0, 0.0), "scale": (1.016, 1.007, 1.016)},
+            "Head": {"rot": (2.0, -2.0, 10.5)},
+            "UpperArm_L": {"rot": (7.0, 0.0, 8.0)},
+            "Forearm_L": {"rot": (10.0, -14.0, 3.0)},
+            "Hand_L": {"rot": (3.0, -4.0, 6.0)},
+            "UpperArm_R": {"rot": (9.0, 0.0, -9.0)},
+            "Forearm_R": {"rot": (12.0, 16.0, -4.0)},
+            "Hand_R": {"rot": (4.0, 5.0, -8.0)},
+        },
+        _fingers_pose("L", thumb=(8.0, 0.0, 8.0), index=(0.0, 0.0, 10.0), middle=(0.0, 0.0, 8.0), ring=(0.0, 0.0, 6.0)),
+        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -8.0)),
+    )
+    make_clip(
+        "Listening",
+        120,
+        [
+            (1, listen_l),
+            (61, listen_r),
+            (120, listen_l),
+        ],
+        blink_frames=[86],
+    )
+
+    # 3. Looking (120 frames = 4.0s): deliberate slow head scan left-center-right + calm arms at sides so chest scan glows clear
+    look_center = _merge_poses(
+        {
+            "Spine": {"rot": (2.0, 0.0, 0.0)},
+            "Chest": {"rot": (1.2, 0.0, 0.0)},
+            "Head": {"rot": (-1.0, 0.0, 0.0)},
+            "UpperArm_L": {"rot": (5.0, 0.0, 7.0)},
+            "Forearm_L": {"rot": (7.0, -10.0, 2.5)},
+            "Hand_L": {"rot": (2.0, 0.0, 5.0)},
+            "UpperArm_R": {"rot": (5.0, 0.0, -7.0)},
+            "Forearm_R": {"rot": (7.0, 10.0, -2.5)},
+            "Hand_R": {"rot": (2.0, 0.0, -5.0)},
+        },
+        _fingers_pose("L", thumb=(8.0, 0.0, 6.0), index=(0.0, 0.0, 8.0), middle=(0.0, 0.0, 6.0), ring=(0.0, 0.0, 4.0)),
+        _fingers_pose("R", thumb=(8.0, 0.0, -6.0), index=(0.0, 0.0, -8.0), middle=(0.0, 0.0, -6.0), ring=(0.0, 0.0, -4.0)),
+    )
+    look_left = _merge_poses(
+        _sway_pose(-0.028, -3.2),
+        {
+            "Spine": {"rot": (2.2, 3.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+            "Chest": {"rot": (1.6, 3.5, 0.0)},
+            "Head": {"rot": (-2.0, 15.0, 3.0)},
+            "UpperArm_L": {"rot": (8.0, 0.0, 10.0)},
+            "Forearm_L": {"rot": (10.0, -14.0, 4.0)},
+            "Hand_L": {"rot": (4.0, 0.0, 8.0)},
+            "UpperArm_R": {"rot": (4.0, 0.0, -6.0)},
+            "Forearm_R": {"rot": (6.0, 8.0, -2.0)},
+        },
+        _fingers_pose("L", thumb=(10.0, 0.0, 8.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, 10.0), ring=(0.0, 0.0, 8.0)),
+        _fingers_pose("R", thumb=(5.0, 0.0, -5.0), index=(0.0, 0.0, -4.0), middle=(0.0, 0.0, -2.0), ring=(0.0, 0.0, 0.0)),
+    )
+    look_right = _merge_poses(
+        _sway_pose(0.028, 3.2),
+        {
+            "Spine": {"rot": (2.2, -3.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+            "Chest": {"rot": (1.6, -3.5, 0.0)},
+            "Head": {"rot": (-2.0, -15.0, -3.0)},
+            "UpperArm_L": {"rot": (4.0, 0.0, 6.0)},
+            "Forearm_L": {"rot": (6.0, -8.0, 2.0)},
+            "UpperArm_R": {"rot": (8.0, 0.0, -10.0)},
+            "Forearm_R": {"rot": (10.0, 14.0, -4.0)},
+            "Hand_R": {"rot": (4.0, 0.0, -8.0)},
+        },
+        _fingers_pose("L", thumb=(5.0, 0.0, 5.0), index=(0.0, 0.0, 4.0), middle=(0.0, 0.0, 2.0), ring=(0.0, 0.0, 0.0)),
+        _fingers_pose("R", thumb=(10.0, 0.0, -8.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -8.0)),
+    )
+    make_clip(
+        "Looking",
+        120,
+        [
+            (1, look_center),
+            (31, look_left),
+            (61, look_center),
+            (91, look_right),
+            (120, look_center),
+        ],
+        blink_frames=[61],
+    )
+
+    # 4. Thinking (120 frames = 4.0s): calm rocking plush sway + pensive head tilt + right hand subtle finger articulation
+    think_a = _merge_poses(
+        _sway_pose(-0.026, -3.0),
+        {
+            "Spine": {"rot": (-0.8, 0.0, 0.0)},
+            "Chest": {"rot": (-1.0, 0.0, 0.0)},
+            "Head": {"rot": (4.0, 5.0, -7.5)},
+            "UpperArm_R": {"rot": (24.0, 0.0, -14.0)},
+            "Forearm_R": {"rot": (30.0, 24.0, 4.0)},
+            "Hand_R": {"rot": (8.0, 10.0, -6.0)},
+            "UpperArm_L": {"rot": (4.0, 0.0, 6.0)},
+            "Forearm_L": {"rot": (6.0, -8.0, 2.0)},
+            "Hand_L": {"rot": (2.0, 0.0, 4.0)},
+        },
+        _fingers_pose("R", thumb=(10.0, 0.0, -8.0), index=(0.0, 0.0, -18.0), middle=(0.0, 0.0, 12.0), ring=(0.0, 0.0, 18.0)),
+        _fingers_pose("L", thumb=(4.0, 0.0, 4.0), index=(0.0, 0.0, -6.0), middle=(0.0, 0.0, -8.0), ring=(0.0, 0.0, -10.0)),
+    )
+    think_mid = _merge_poses(
+        _sway_pose(0.026, 3.0),
+        {
+            "Spine": {"rot": (-1.5, 0.0, 0.0), "scale": (1.016, 1.008, 1.016)},
+            "Chest": {"rot": (-1.5, 0.0, 0.0), "scale": (1.016, 1.008, 1.016)},
+            "Head": {"rot": (2.5, 7.5, -9.5)},
+            "UpperArm_R": {"rot": (29.0, 0.0, -17.0)},
+            "Forearm_R": {"rot": (35.0, 30.0, 7.0)},
+            "Hand_R": {"rot": (12.0, 12.0, 5.0)},
+            "UpperArm_L": {"rot": (7.0, 0.0, 8.0)},
+            "Forearm_L": {"rot": (9.0, -12.0, 3.0)},
+            "Hand_L": {"rot": (4.0, 0.0, 6.0)},
+        },
+        _fingers_pose("R", thumb=(14.0, 0.0, -14.0), index=(0.0, 0.0, 12.0), middle=(0.0, 0.0, -18.0), ring=(0.0, 0.0, -14.0)),
+        _fingers_pose("L", thumb=(8.0, 0.0, 8.0), index=(0.0, 0.0, 8.0), middle=(0.0, 0.0, 6.0), ring=(0.0, 0.0, 4.0)),
+    )
+    think_c = _merge_poses(
+        _sway_pose(0.0, 0.0),
+        {
+            "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.008, 1.004, 1.008)},
+            "Head": {"rot": (3.2, 6.0, -8.5)},
+            "UpperArm_R": {"rot": (26.5, 0.0, -15.5)},
+            "Forearm_R": {"rot": (32.5, 27.0, 5.5)},
+            "Hand_R": {"rot": (10.0, 11.0, 0.0)},
+            "UpperArm_L": {"rot": (5.5, 0.0, 7.0)},
+            "Forearm_L": {"rot": (7.5, -10.0, 2.5)},
+        },
+        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -10.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, 14.0)),
+        _fingers_pose("L", thumb=(6.0, 0.0, 6.0), index=(0.0, 0.0, 2.0), middle=(0.0, 0.0, 0.0), ring=(0.0, 0.0, -2.0)),
+    )
+    make_clip(
+        "Thinking",
+        120,
+        [
+            (1, think_a),
+            (31, think_c),
+            (61, think_mid),
+            (91, think_c),
+            (120, think_a),
+        ],
+        blink_frames=[94],
+    )
+
+    # 5. Speaking (144 frames = 4.8s): EXACT Big Hero 6 movie greeting wave (00:19-00:24)!
+    #    - ONLY the right arm rises politely beside his shoulder: upright forearm, open flat palm facing viewer,
+    #      thumb inward, 3 plump fingers pointing up & softly spread, gentle polite wave, then calmly lowers
+    #    - Left arm stays completely serene & relaxed at his side (never flailing!)
+    #    - Soft plush left-right sway and crisp horizontal blink (00:25)
+    speak_rest_l = _merge_poses(
+        _sway_pose(-0.022, -2.4),
+        {
+            "Spine": {"rot": (-0.6, 0.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+            "Chest": {"rot": (-0.6, 1.5, 0.0)},
+            "Head": {"rot": (0.5, -1.5, 2.5)},
+            "UpperArm_R": {"rot": (8.0, 0.0, -6.0)},
+            "Forearm_R": {"rot": (10.0, 10.0, -2.0)},
+            "Hand_R": {"rot": (2.0, 4.0, -4.0)},
+            "UpperArm_L": {"rot": (3.0, 0.0, 4.0)},
+            "Forearm_L": {"rot": (5.0, -6.0, 1.5)},
+            "Hand_L": {"rot": (2.0, 0.0, 3.0)},
+        },
+        _fingers_pose("R", thumb=(6.0, 0.0, -6.0), index=(0.0, 0.0, -6.0), middle=(0.0, 0.0, -4.0), ring=(0.0, 0.0, -2.0)),
+        _fingers_pose("L", thumb=(4.0, 0.0, 4.0), index=(0.0, 0.0, -4.0), middle=(0.0, 0.0, -6.0), ring=(0.0, 0.0, -8.0)),
+    )
+    speak_wave_a = _merge_poses(
+        _sway_pose(0.024, 2.6),
+        {
+            "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.020, 1.010, 1.020)},
+            "Chest": {"rot": (-1.0, -1.5, 0.0), "scale": (1.018, 1.008, 1.018)},
+            "Head": {"rot": (-0.5, 1.5, -2.0)},
+            # Iconic 00:20 Baymax wave: elbow low beside torso, distributed Y-roll (no elbow crease),
+            # upright forearm with unobstructed open palm and 4 plump fingers facing camera!
+            "Shoulder_R": {"rot": (2.0, 0.0, -12.0)},
+            "UpperArm_R": {"rot": (16.0, 28.0, -38.0)},
+            "Forearm_R": {"rot": (96.0, 42.0, -12.0)},
+            "Hand_R": {"rot": (-10.0, 14.0, -8.0)},
+            # Left arm calm and relaxed at his side (just like 00:20-00:24)
+            "UpperArm_L": {"rot": (4.0, 0.0, 5.5)},
+            "Forearm_L": {"rot": (6.0, -8.0, 2.0)},
+            "Hand_L": {"rot": (3.0, 0.0, 4.0)},
+        },
+        _fingers_pose("R", thumb=(14.0, 0.0, -16.0), index=(-6.0, 0.0, -20.0), middle=(-6.0, 0.0, -16.0), ring=(-6.0, 0.0, -12.0)),
+        _fingers_pose("L", thumb=(5.0, 0.0, 5.0), index=(0.0, 0.0, -2.0), middle=(0.0, 0.0, -4.0), ring=(0.0, 0.0, -6.0)),
+    )
+    speak_wave_b = _merge_poses(
+        _sway_pose(-0.018, -2.0),
+        {
+            "Spine": {"rot": (-1.5, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
+            "Chest": {"rot": (-1.2, 1.5, 0.0)},
+            "Head": {"rot": (0.8, -1.5, 3.0)},
+            "Shoulder_R": {"rot": (3.0, 0.0, -14.0)},
+            "UpperArm_R": {"rot": (18.0, 30.0, -42.0)},
+            "Forearm_R": {"rot": (98.0, 46.0, 6.0)},
+            "Hand_R": {"rot": (-8.0, 16.0, 8.0)},
+            "UpperArm_L": {"rot": (3.0, 0.0, 4.5)},
+            "Forearm_L": {"rot": (5.0, -6.0, 1.5)},
+            "Hand_L": {"rot": (2.0, 0.0, 3.0)},
+        },
+        _fingers_pose("R", thumb=(12.0, 0.0, -12.0), index=(-4.0, 0.0, -14.0), middle=(-4.0, 0.0, -10.0), ring=(-4.0, 0.0, -8.0)),
+        _fingers_pose("L", thumb=(4.0, 0.0, 4.0), index=(0.0, 0.0, -4.0), middle=(0.0, 0.0, -6.0), ring=(0.0, 0.0, -8.0)),
+    )
+    speak_rest_r = _merge_poses(
+        _sway_pose(0.022, 2.4),
+        {
+            "Spine": {"rot": (-0.8, 0.0, 0.0), "scale": (1.015, 1.007, 1.015)},
+            "Chest": {"rot": (-0.8, -1.0, 0.0)},
+            "Head": {"rot": (-0.5, 1.0, -2.0)},
+            "UpperArm_R": {"rot": (6.0, 0.0, -5.0)},
+            "Forearm_R": {"rot": (8.0, 8.0, -1.5)},
+            "Hand_R": {"rot": (2.0, 3.0, -3.0)},
+            "UpperArm_L": {"rot": (4.0, 0.0, 5.0)},
+            "Forearm_L": {"rot": (6.0, -7.0, 2.0)},
+            "Hand_L": {"rot": (2.5, 0.0, 3.5)},
+        },
+        _fingers_pose("R", thumb=(5.0, 0.0, -5.0), index=(0.0, 0.0, 4.0), middle=(0.0, 0.0, 6.0), ring=(0.0, 0.0, 8.0)),
+        _fingers_pose("L", thumb=(5.0, 0.0, 5.0), index=(0.0, 0.0, -2.0), middle=(0.0, 0.0, -4.0), ring=(0.0, 0.0, -6.0)),
+    )
+    make_clip(
+        "Speaking",
+        144,
+        [
+            (1, speak_rest_l),
+            (28, speak_wave_a),
+            (54, speak_wave_b),
+            (78, speak_wave_a),
+            (110, speak_rest_r),
+            (144, speak_rest_l),
+        ],
+        blink_frames=[44, 114],
+    )
+
+    # 6. Error (120 frames = 4.0s): comforting slow left-right sway + gentle head shake + calm open palms
     err_mid = _merge_poses(
         {
-            "Spine": {"rot": (2.5, 0.0, 0.0)},
-            "Chest": {"rot": (2.0, 0.0, 0.0)},
-            "Head": {"rot": (5.5, 0.0, 0.0)},
-            "UpperArm_L": {"rot": (16.0, 0.0, 16.0)},
-            "Forearm_L": {"rot": (24.0, -38.0, 8.0)},
-            "Hand_L": {"rot": (10.0, -14.0, 14.0)},
-            "UpperArm_R": {"rot": (16.0, 0.0, -16.0)},
-            "Forearm_R": {"rot": (24.0, 38.0, -8.0)},
-            "Hand_R": {"rot": (10.0, 14.0, -14.0)},
+            "Spine": {"rot": (2.2, 0.0, 0.0)},
+            "Chest": {"rot": (1.8, 0.0, 0.0)},
+            "Head": {"rot": (5.0, 0.0, 0.0)},
+            "UpperArm_L": {"rot": (12.0, 0.0, 12.0)},
+            "Forearm_L": {"rot": (18.0, -32.0, 6.0)},
+            "Hand_L": {"rot": (8.0, -10.0, 12.0)},
+            "UpperArm_R": {"rot": (12.0, 0.0, -12.0)},
+            "Forearm_R": {"rot": (18.0, 32.0, -6.0)},
+            "Hand_R": {"rot": (8.0, 10.0, -12.0)},
         },
-        _fingers_pose("L", thumb=(14.0, 0.0, 14.0), index=(0.0, 0.0, 18.0), middle=(0.0, 0.0, 16.0), ring=(0.0, 0.0, 12.0)),
-        _fingers_pose("R", thumb=(14.0, 0.0, -14.0), index=(0.0, 0.0, -18.0), middle=(0.0, 0.0, -16.0), ring=(0.0, 0.0, -12.0)),
+        _fingers_pose("L", thumb=(12.0, 0.0, 12.0), index=(0.0, 0.0, 14.0), middle=(0.0, 0.0, 12.0), ring=(0.0, 0.0, 10.0)),
+        _fingers_pose("R", thumb=(12.0, 0.0, -12.0), index=(0.0, 0.0, -14.0), middle=(0.0, 0.0, -12.0), ring=(0.0, 0.0, -10.0)),
     )
     err_left = _merge_poses(
-        _sway_pose(-0.026, -3.0),
+        _sway_pose(-0.022, -2.6),
         err_mid,
-        {"Head": {"rot": (1.0, 13.0, 2.5)}},
+        {"Head": {"rot": (1.0, 12.0, 2.0)}},
     )
     err_right = _merge_poses(
-        _sway_pose(0.026, 3.0),
+        _sway_pose(0.022, 2.6),
         err_mid,
-        {"Head": {"rot": (1.0, -13.0, -2.5)}},
+        {"Head": {"rot": (1.0, -12.0, -2.0)}},
     )
     make_clip(
         "Error",
-        96,
+        120,
         [
             (1, err_mid),
-            (24, err_left),
-            (48, err_mid),
-            (72, err_right),
-            (96, err_mid),
+            (31, err_left),
+            (61, err_mid),
+            (91, err_right),
+            (120, err_mid),
         ],
+        blink_frames=[61],
     )
 
     arm_obj.animation_data.action = None

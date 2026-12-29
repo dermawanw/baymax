@@ -73,6 +73,8 @@ let chestScreenMat = null;
 let chestScreenMesh = null;
 let chestOpacity = 0.0;
 let lastChestRenderKey = "";
+let painScaleStartSec = 0;
+let lastChestMode = "off";
 
 let baymaxCenterY = 0.96;
 let baseCameraZ = 4.1;
@@ -311,7 +313,7 @@ function drawPainFace(ctx, cx, cy, r, level, isSelected) {
     ctx.stroke();
   }
 
-  // Mouths (progressive 1..10 expressions matching reference Screenshot 2)
+  // Mouths (progressive 1..10 expressions matching video 00:28: 1-3 smiles, 4 neutral, 5-8 frowns, 9 deep sad, 10 jagged grimace)
   ctx.beginPath();
   if (level === 1) {
     ctx.arc(cx, cy + r * 0.04, r * 0.46, 0.15 * Math.PI, 0.85 * Math.PI);
@@ -323,32 +325,37 @@ function drawPainFace(ctx, cx, cy, r, level, isSelected) {
     ctx.arc(cx, cy + r * 0.02, r * 0.44, 0.18 * Math.PI, 0.82 * Math.PI);
     ctx.stroke();
   } else if (level === 3) {
-    ctx.arc(cx, cy + r * 0.06, r * 0.40, 0.22 * Math.PI, 0.78 * Math.PI);
+    ctx.moveTo(cx - r * 0.34, cy + r * 0.22);
+    ctx.quadraticCurveTo(cx, cy + r * 0.38, cx + r * 0.34, cy + r * 0.22);
     ctx.stroke();
   } else if (level === 4) {
-    ctx.moveTo(cx - r * 0.34, cy + r * 0.24);
-    ctx.quadraticCurveTo(cx, cy + r * 0.36, cx + r * 0.34, cy + r * 0.24);
-    ctx.stroke();
-  } else if (level === 5 || level === 6) {
     ctx.moveTo(cx - r * 0.34, cy + r * 0.28);
     ctx.lineTo(cx + r * 0.34, cy + r * 0.28);
     ctx.stroke();
+  } else if (level === 5 || level === 6) {
+    ctx.moveTo(cx - r * 0.32, cy + r * 0.33);
+    ctx.quadraticCurveTo(cx, cy + r * 0.20, cx + r * 0.32, cy + r * 0.33);
+    ctx.stroke();
   } else if (level === 7) {
-    ctx.moveTo(cx - r * 0.34, cy + r * 0.34);
-    ctx.quadraticCurveTo(cx, cy + r * 0.18, cx + r * 0.34, cy + r * 0.34);
+    ctx.moveTo(cx - r * 0.36, cy + r * 0.36);
+    ctx.quadraticCurveTo(cx, cy + r * 0.14, cx + r * 0.36, cy + r * 0.36);
     ctx.stroke();
   } else if (level === 8) {
-    ctx.moveTo(cx - r * 0.38, cy + r * 0.38);
-    ctx.quadraticCurveTo(cx, cy + r * 0.12, cx + r * 0.38, cy + r * 0.38);
+    ctx.moveTo(cx - r * 0.38, cy + r * 0.40);
+    ctx.quadraticCurveTo(cx, cy + r * 0.10, cx + r * 0.38, cy + r * 0.40);
     ctx.stroke();
   } else if (level === 9) {
     ctx.arc(cx, cy + r * 0.56, r * 0.38, 1.18 * Math.PI, 1.82 * Math.PI);
     ctx.stroke();
   } else {
-    // Level 10: tense open grimace
-    drawRoundedRectPath(ctx, cx - r * 0.36, cy + r * 0.14, r * 0.72, r * 0.32, 8);
-    ctx.fillStyle = "#B3281E";
-    ctx.fill();
+    // Level 10: jagged distressed grimace mouth (00:28 video reference)
+    const y0 = cy + r * 0.30;
+    const w = r * 0.38;
+    ctx.moveTo(cx - w, y0 + 4);
+    ctx.lineTo(cx - w * 0.5, y0 - 4);
+    ctx.lineTo(cx, y0 + 4);
+    ctx.lineTo(cx + w * 0.5, y0 - 4);
+    ctx.lineTo(cx + w, y0 + 4);
     ctx.stroke();
   }
 
@@ -366,9 +373,17 @@ function renderChestScreenCanvas(screenCfg, animTime) {
     return;
   }
   const mode = screenCfg.mode || "off";
-  const animated = !isAnimationHalted() && (mode === "scan" || mode === "wave");
+  if (mode !== lastChestMode) {
+    lastChestMode = mode;
+    if (mode === "pain_scale") {
+      painScaleStartSec = animTime;
+    }
+  }
+  const painElapsed = isAnimationHalted() ? 99.0 : Math.max(0, animTime - painScaleStartSec);
+  const painAnimating = mode === "pain_scale" && !isAnimationHalted() && painElapsed < 1.55;
+  const animated = !isAnimationHalted() && (mode === "scan" || mode === "wave" || painAnimating);
   const key = animated
-    ? `${mode}:${Math.floor(animTime * 24)}`
+    ? `${mode}:${Math.floor(animTime * 28)}:${screenCfg.pain_scale ?? ""}`
     : JSON.stringify(screenCfg);
   if (key === lastChestRenderKey) {
     return;
@@ -386,7 +401,6 @@ function renderChestScreenCanvas(screenCfg, animTime) {
     drawBacklitGlow(ctx, 134, 48, 244, 416, 44);
     drawHumanSilhouette(ctx, 256, 78, 0.96);
 
-    // Subtle animated scan sweep band across silhouette
     const sweepFrac = isAnimationHalted() ? 0.45 : 0.5 + 0.5 * Math.sin(animTime * 2.4);
     const sweepY = 82 + sweepFrac * 340;
     const grad = ctx.createLinearGradient(0, sweepY - 22, 0, sweepY + 22);
@@ -398,21 +412,52 @@ function renderChestScreenCanvas(screenCfg, animTime) {
     ctx.fillStyle = "rgba(15, 118, 110, 0.72)";
     ctx.fillRect(164, sweepY - 1.5, 184, 3);
   } else if (mode === "pain_scale") {
-    // Horizontal backlit panel matching reference Screenshot 2 (2 rows x 5 faces, 1..10)
-    drawBacklitGlow(ctx, 32, 114, 448, 286, 30);
+    // Horizontal backlit panel matching video 00:26-00:28 with sequential blue-disc flip/pop-in 1..10
+    drawBacklitGlow(ctx, 38, 114, 436, 286, 26);
     const selected =
       typeof screenCfg.pain_scale === "number" && screenCfg.pain_scale >= 1 && screenCfg.pain_scale <= 10
         ? Math.round(screenCfg.pain_scale)
         : null;
     const cols = 5;
-    const startX = 86;
-    const stepX = 85;
+    const startX = 90;
+    const stepX = 83;
     const rowY = [184, 314];
     for (let i = 0; i < 10; i += 1) {
       const level = i + 1;
       const col = i % cols;
       const row = Math.floor(i / cols);
-      drawPainFace(ctx, startX + col * stepX, rowY[row], 31, level, selected === level);
+      const cx = startX + col * stepX;
+      const cy = rowY[row];
+
+      // Stagger each icon by 0.11s matching 00:26 -> 00:28 sequential pop-in
+      const localT = (painElapsed - i * 0.11) / 0.26;
+      if (localT <= 0) {
+        continue;
+      }
+      if (localT < 0.5) {
+        // Phase 1 (00:26-00:27): soft light-blue flip-in disc expanding & turning into the face
+        const p = localT / 0.5;
+        const scaleX = Math.max(0.18, Math.sin(p * Math.PI * 0.5) * 0.92);
+        const scaleY = 0.55 + 0.45 * p;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(scaleX, scaleY);
+        ctx.beginPath();
+        ctx.arc(0, 0, 31, 0, Math.PI * 2);
+        ctx.fillStyle = "#6EA8E5";
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // Phase 2: crisp pop settle into the colored expression face
+        const p = Math.min(1, (localT - 0.5) / 0.5);
+        const bounce = p < 1 ? 0.88 + 0.20 * Math.sin(p * Math.PI) + 0.12 * p : 1.0;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(bounce, bounce);
+        ctx.translate(-cx, -cy);
+        drawPainFace(ctx, cx, cy, 31, level, selected === level && p >= 0.95);
+        ctx.restore();
+      }
     }
   } else if (mode === "bmi") {
     drawBacklitGlow(ctx, 116, 48, 280, 416, 40);
@@ -543,6 +588,8 @@ function syncChestScreenImmediate() {
   const active = effScreen.mode !== "off";
   if (active) {
     renderChestScreenCanvas(effScreen, elapsedSec);
+  } else {
+    lastChestMode = "off";
   }
   if (chestScreenMat) {
     if (isAnimationHalted()) {
@@ -594,6 +641,8 @@ function animateFrame(now) {
   const targetOpacity = effScreen.mode !== "off" ? 0.96 : 0.0;
   if (effScreen.mode !== "off") {
     renderChestScreenCanvas(effScreen, elapsedSec);
+  } else {
+    lastChestMode = "off";
   }
   if (chestScreenMat && chestScreenMesh) {
     chestOpacity += (targetOpacity - chestOpacity) * Math.min(1, dt * 6.5);
