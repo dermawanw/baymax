@@ -492,12 +492,7 @@ class Baymax3DWindowApp:
                 self.on_close()
 
 
-def _run_demo_sequence(
-    controller: OverlayController,
-    stop_event: threading.Event,
-    *,
-    stay_open: bool,
-) -> None:
+def _build_demo_steps() -> list[tuple[float, UIEvent]]:
     sample_entries = (
         HealthLogEntry("2026-12-29T18:10:00+00:00", "Mild tension headache after long coding session.", 3),
         HealthLogEntry("2026-12-28T21:30:00+00:00", "Right shoulder soreness after workout.", 5),
@@ -506,13 +501,36 @@ def _run_demo_sequence(
         HealthLogEntry("2026-12-25T20:05:00+00:00", "Dry cough in the evening.", 2),
         HealthLogEntry("2026-12-24T08:00:00+00:00", "Morning check-in, feeling well rested.", 0),
     )
-    steps: list[tuple[float, UIEvent]] = [
+    return [
         (0.8, UIEvent(BaymaxState.LISTENING, subtitle="Listening for your voice...", summon=True)),
-        (2.8, UIEvent(BaymaxState.LOOKING, subtitle="Looking through your camera...")),
-        (2.8, UIEvent(BaymaxState.THINKING, subtitle="Thinking about your symptoms...")),
-        (2.8, UIEvent(BaymaxState.SPEAKING, subtitle="Hello. I am Baymax, your personal healthcare companion.")),
+        (2.8, UIEvent(BaymaxState.LOOKING, subtitle="Scanning... please stay still.")),
         (
             3.2,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="On a scale of one to ten, how would you rate your pain?",
+                chest_screen={"mode": "pain_scale", "pain_scale": 4},
+            ),
+        ),
+        (
+            3.2,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="Your calculated BMI is 21.97 kilograms per square meter.",
+                chest_screen={"mode": "bmi", "bmi": 21.97, "unit": "kg/m^2"},
+            ),
+        ),
+        (2.8, UIEvent(BaymaxState.THINKING, subtitle="Thinking about your symptoms...", clear_chest_screen=True)),
+        (
+            2.6,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="Hello. I am Baymax, your personal healthcare companion.",
+                clear_chest_screen=True,
+            ),
+        ),
+        (
+            2.4,
             UIEvent(
                 BaymaxState.THINKING,
                 subtitle="Loading health history...",
@@ -527,13 +545,20 @@ def _run_demo_sequence(
                 health_logs=sample_entries,
             ),
         ),
-        (5.5, UIEvent(BaymaxState.IDLE, subtitle="Health history stays open until dismissed.")),
-        (3.0, UIEvent(BaymaxState.SPEAKING, subtitle="Showing empty health history state.", health_logs=())),
+        (5.0, UIEvent(BaymaxState.IDLE, subtitle="Health history stays open until dismissed.")),
+        (2.8, UIEvent(BaymaxState.SPEAKING, subtitle="Showing empty health history state.", health_logs=())),
         (2.4, UIEvent(BaymaxState.ERROR, subtitle="Camera unavailable right now.", close_health_logs=True)),
-        (3.2, UIEvent(BaymaxState.IDLE, subtitle="Returning to standby.")),
+        (3.0, UIEvent(BaymaxState.IDLE, subtitle="Returning to standby.")),
     ]
 
-    for delay, event in steps:
+
+def _run_demo_sequence(
+    controller: OverlayController,
+    stop_event: threading.Event,
+    *,
+    stay_open: bool,
+) -> None:
+    for delay, event in _build_demo_steps():
         if stop_event.wait(delay):
             return
         controller.emit(event)

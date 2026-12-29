@@ -335,3 +335,19 @@ def test_restore_fullscreen_raises_before_toggle_and_retries_js_until_baymax_ui_
     assert app._last_paused is False
 
 
+def test_web_app_binds_curved_chest_screen_and_supports_all_backlit_modes():
+    from baymax.ui3d import WEB_DIR, _build_demo_steps
+
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "ChestScreen_Mesh" in js
+    assert "CanvasTexture" in js
+    for mode in ("pain_scale", "scan", "bmi", "wave", "error"):
+        assert mode in js
+
+    steps = _build_demo_steps()
+    screens = [ev.chest_screen for _, ev in steps if ev.chest_screen is not None]
+    assert any(s.get("mode") == "pain_scale" for s in screens)
+    assert any(s.get("mode") == "bmi" for s in screens)
+
+
+

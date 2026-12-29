@@ -3,6 +3,7 @@ import { GLTFLoader } from "./vendor/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/RoomEnvironment.js";
 
 const PAGE_SIZE = 4;
+const CHEST_TEX_SIZE = 512;
 
 const STATE_META = {
   idle: { label: "Standby", clip: "Idle", ringColor: 0x9aa6b4, ringOpacity: 0.18 },
@@ -49,6 +50,7 @@ const uiState = {
   health_logs_loading: false,
   health_logs: [],
   health_logs_error: null,
+  chest_screen: null,
   page: 0,
   windowPaused: false,
   userMotionPaused: reducedMotionQuery.matches,
@@ -62,10 +64,24 @@ let actions = {};
 let activeAction = null;
 let floorRingMat = null;
 let floorRingMesh = null;
+
+// Curved backlit chest projection state
+let chestCanvas = null;
+let chestCtx = null;
+let chestTexture = null;
+let chestScreenMat = null;
+let chestScreenMesh = null;
+let chestOpacity = 0.0;
+let lastChestRenderKey = "";
+
 let baymaxCenterY = 0.96;
 let baseCameraZ = 4.1;
+let currentCameraZ = 4.1;
+let targetCameraZ = 4.1;
 let currentLookX = 0.0;
 let targetLookX = 0.0;
+let currentLookY = 0.93;
+let targetLookY = 0.93;
 let rafId = null;
 let lastFrameTs = 0;
 let elapsedSec = 0;
@@ -109,6 +125,349 @@ function startLoopIfAllowed() {
   rafId = requestAnimationFrame(animateFrame);
 }
 
+function resolveEffectiveChestScreen() {
+  if (uiState.chest_screen && uiState.chest_screen.mode && uiState.chest_screen.mode !== "off") {
+    return uiState.chest_screen;
+  }
+  if (uiState.state === "listening") {
+    return { mode: "wave" };
+  }
+  if (uiState.state === "looking" || uiState.state === "thinking") {
+    return { mode: "scan" };
+  }
+  if (uiState.state === "error") {
+    return { mode: "error" };
+  }
+  return { mode: "off" };
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawBacklitGlow(ctx, x, y, w, h, radius) {
+  // Soft multi-pass warm-white internal backlit glow matching Big Hero 6 vinyl projection
+  ctx.save();
+  for (let i = 0; i < 3; i += 1) {
+    const pad = (2 - i) * 14;
+    ctx.shadowColor = "rgba(255, 250, 234, 0.92)";
+    ctx.shadowBlur = 32 + pad;
+    ctx.fillStyle = i === 2 ? "rgba(255, 253, 245, 0.96)" : "rgba(255, 250, 236, 0.45)";
+    drawRoundedRectPath(ctx, x - pad * 0.4, y - pad * 0.4, w + pad * 0.8, h + pad * 0.8, radius + pad * 0.3);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHumanSilhouette(ctx, cx, topY, scale) {
+  // Crisp anatomical human outline inspired by Big Hero 6 scan screen
+  ctx.save();
+  ctx.translate(cx, topY);
+  ctx.scale(scale, scale);
+
+  ctx.beginPath();
+  // Head crown -> right side -> neck -> right shoulder -> right arm & hand -> torso -> right leg -> inner groin -> left leg -> left torso -> left arm -> neck -> head
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(18, 0, 24, 14, 21, 30);
+  ctx.bezierCurveTo(19, 40, 14, 46, 13, 52);
+  ctx.lineTo(15, 62);
+  // Right shoulder & outer arm
+  ctx.bezierCurveTo(36, 66, 48, 76, 56, 102);
+  ctx.lineTo(74, 168);
+  ctx.bezierCurveTo(84, 178, 88, 192, 82, 200);
+  ctx.bezierCurveTo(78, 206, 70, 204, 64, 194);
+  ctx.lineTo(54, 174);
+  // Inner right arm -> waist -> hip
+  ctx.lineTo(42, 118);
+  ctx.bezierCurveTo(38, 142, 34, 166, 39, 198);
+  // Outer right leg -> foot
+  ctx.lineTo(44, 272);
+  ctx.lineTo(48, 336);
+  ctx.bezierCurveTo(54, 348, 52, 356, 40, 356);
+  ctx.lineTo(24, 354);
+  ctx.lineTo(20, 336);
+  ctx.lineTo(14, 266);
+  ctx.lineTo(6, 214);
+  // Center crotch -> inner left leg
+  ctx.quadraticCurveTo(0, 210, -6, 214);
+  ctx.lineTo(-14, 266);
+  ctx.lineTo(-20, 336);
+  ctx.lineTo(-24, 354);
+  ctx.lineTo(-40, 356);
+  ctx.bezierCurveTo(-52, 356, -54, 348, -48, 336);
+  ctx.lineTo(-44, 272);
+  ctx.lineTo(-39, 198);
+  // Left waist -> inner left arm
+  ctx.bezierCurveTo(-34, 166, -38, 142, -42, 118);
+  ctx.lineTo(-54, 174);
+  ctx.lineTo(-64, 194);
+  ctx.bezierCurveTo(-70, 204, -78, 206, -82, 200);
+  ctx.bezierCurveTo(-88, 192, -84, 178, -74, 168);
+  ctx.lineTo(-56, 102);
+  ctx.bezierCurveTo(-48, 76, -36, 66, -15, 62);
+  ctx.lineTo(-13, 52);
+  ctx.bezierCurveTo(-14, 46, -19, 40, -21, 30);
+  ctx.bezierCurveTo(-24, 14, -18, 0, 0, 0);
+  ctx.closePath();
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fill();
+  ctx.lineWidth = 3.2;
+  ctx.strokeStyle = "#3A3835";
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPainFace(ctx, cx, cy, r, level, isSelected) {
+  const fills = [
+    "#F6E055",
+    "#F6E15B",
+    "#F5DF5D",
+    "#F4DC59",
+    "#F3D655",
+    "#F2B660",
+    "#F1AA52",
+    "#EF9D48",
+    "#E45446",
+    "#DC4336",
+  ];
+
+  ctx.save();
+  if (isSelected) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 9, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15, 118, 110, 0.16)";
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = level >= 7 ? "#B91C1C" : "#0F766E";
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = fills[level - 1];
+  ctx.fill();
+  ctx.lineWidth = 3.2;
+  ctx.strokeStyle = "#33302E";
+  ctx.stroke();
+
+  ctx.strokeStyle = "#2A2826";
+  ctx.fillStyle = "#2A2826";
+  ctx.lineWidth = 2.8;
+  ctx.lineCap = "round";
+
+  // Eyes
+  if (level <= 7) {
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.34, cy - r * 0.16, 2.8, 0, Math.PI * 2);
+    ctx.arc(cx + r * 0.34, cy - r * 0.16, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (level === 8) {
+    // Worried curved eyelids
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.34, cy - r * 0.14, 5.5, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + r * 0.34, cy - r * 0.14, 5.5, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+  } else if (level === 9) {
+    // Sad slanted brows + eyes + blue teardrop
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.50, cy - r * 0.12);
+    ctx.lineTo(cx - r * 0.16, cy - r * 0.28);
+    ctx.moveTo(cx + r * 0.50, cy - r * 0.12);
+    ctx.lineTo(cx + r * 0.16, cy - r * 0.28);
+    ctx.stroke();
+    // Teardrop
+    ctx.beginPath();
+    ctx.moveTo(cx + r * 0.42, cy - r * 0.04);
+    ctx.quadraticCurveTo(cx + r * 0.56, cy + r * 0.16, cx + r * 0.42, cy + r * 0.22);
+    ctx.quadraticCurveTo(cx + r * 0.28, cy + r * 0.16, cx + r * 0.42, cy - r * 0.04);
+    ctx.fillStyle = "#7AD0FF";
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.lineWidth = 2.8;
+  } else {
+    // Level 10: >< scrunched eyes
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.48, cy - r * 0.30);
+    ctx.lineTo(cx - r * 0.16, cy - r * 0.16);
+    ctx.lineTo(cx - r * 0.48, cy - r * 0.02);
+    ctx.moveTo(cx + r * 0.48, cy - r * 0.30);
+    ctx.lineTo(cx + r * 0.16, cy - r * 0.16);
+    ctx.lineTo(cx + r * 0.48, cy - r * 0.02);
+    ctx.stroke();
+  }
+
+  // Mouths (progressive 1..10 expressions matching reference Screenshot 2)
+  ctx.beginPath();
+  if (level === 1) {
+    ctx.arc(cx, cy + r * 0.04, r * 0.46, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fill();
+    ctx.stroke();
+  } else if (level === 2) {
+    ctx.arc(cx, cy + r * 0.02, r * 0.44, 0.18 * Math.PI, 0.82 * Math.PI);
+    ctx.stroke();
+  } else if (level === 3) {
+    ctx.arc(cx, cy + r * 0.06, r * 0.40, 0.22 * Math.PI, 0.78 * Math.PI);
+    ctx.stroke();
+  } else if (level === 4) {
+    ctx.moveTo(cx - r * 0.34, cy + r * 0.24);
+    ctx.quadraticCurveTo(cx, cy + r * 0.36, cx + r * 0.34, cy + r * 0.24);
+    ctx.stroke();
+  } else if (level === 5 || level === 6) {
+    ctx.moveTo(cx - r * 0.34, cy + r * 0.28);
+    ctx.lineTo(cx + r * 0.34, cy + r * 0.28);
+    ctx.stroke();
+  } else if (level === 7) {
+    ctx.moveTo(cx - r * 0.34, cy + r * 0.34);
+    ctx.quadraticCurveTo(cx, cy + r * 0.18, cx + r * 0.34, cy + r * 0.34);
+    ctx.stroke();
+  } else if (level === 8) {
+    ctx.moveTo(cx - r * 0.38, cy + r * 0.38);
+    ctx.quadraticCurveTo(cx, cy + r * 0.12, cx + r * 0.38, cy + r * 0.38);
+    ctx.stroke();
+  } else if (level === 9) {
+    ctx.arc(cx, cy + r * 0.56, r * 0.38, 1.18 * Math.PI, 1.82 * Math.PI);
+    ctx.stroke();
+  } else {
+    // Level 10: tense open grimace
+    drawRoundedRectPath(ctx, cx - r * 0.36, cy + r * 0.14, r * 0.72, r * 0.32, 8);
+    ctx.fillStyle = "#B3281E";
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Numeral beneath each face
+  ctx.fillStyle = isSelected ? (level >= 7 ? "#B91C1C" : "#0F766E") : "#2A2826";
+  ctx.font = isSelected ? '700 22px "Segoe UI", sans-serif' : '600 20px "Segoe UI", sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillText(String(level), cx, cy + r + 8);
+  ctx.restore();
+}
+
+function renderChestScreenCanvas(screenCfg, animTime) {
+  if (!chestCtx || !chestTexture) {
+    return;
+  }
+  const mode = screenCfg.mode || "off";
+  const animated = !isAnimationHalted() && (mode === "scan" || mode === "wave");
+  const key = animated
+    ? `${mode}:${Math.floor(animTime * 24)}`
+    : JSON.stringify(screenCfg);
+  if (key === lastChestRenderKey) {
+    return;
+  }
+  lastChestRenderKey = key;
+
+  const ctx = chestCtx;
+  ctx.clearRect(0, 0, CHEST_TEX_SIZE, CHEST_TEX_SIZE);
+  if (mode === "off") {
+    chestTexture.needsUpdate = true;
+    return;
+  }
+
+  if (mode === "scan") {
+    drawBacklitGlow(ctx, 134, 48, 244, 416, 44);
+    drawHumanSilhouette(ctx, 256, 78, 0.96);
+
+    // Subtle animated scan sweep band across silhouette
+    const sweepFrac = isAnimationHalted() ? 0.45 : 0.5 + 0.5 * Math.sin(animTime * 2.4);
+    const sweepY = 82 + sweepFrac * 340;
+    const grad = ctx.createLinearGradient(0, sweepY - 22, 0, sweepY + 22);
+    grad.addColorStop(0, "rgba(15, 118, 110, 0)");
+    grad.addColorStop(0.5, "rgba(15, 118, 110, 0.28)");
+    grad.addColorStop(1, "rgba(15, 118, 110, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(156, sweepY - 22, 200, 44);
+    ctx.fillStyle = "rgba(15, 118, 110, 0.72)";
+    ctx.fillRect(164, sweepY - 1.5, 184, 3);
+  } else if (mode === "pain_scale") {
+    // Horizontal backlit panel matching reference Screenshot 2 (2 rows x 5 faces, 1..10)
+    drawBacklitGlow(ctx, 32, 114, 448, 286, 30);
+    const selected =
+      typeof screenCfg.pain_scale === "number" && screenCfg.pain_scale >= 1 && screenCfg.pain_scale <= 10
+        ? Math.round(screenCfg.pain_scale)
+        : null;
+    const cols = 5;
+    const startX = 86;
+    const stepX = 85;
+    const rowY = [184, 314];
+    for (let i = 0; i < 10; i += 1) {
+      const level = i + 1;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      drawPainFace(ctx, startX + col * stepX, rowY[row], 31, level, selected === level);
+    }
+  } else if (mode === "bmi") {
+    drawBacklitGlow(ctx, 116, 48, 280, 416, 40);
+    drawHumanSilhouette(ctx, 256, 66, 0.78);
+    const bmiNum = Number(screenCfg.bmi);
+    const bmiText = Number.isFinite(bmiNum) ? bmiNum.toFixed(1) : "--";
+    const unitText = String(screenCfg.unit || "kg/m^2");
+
+    ctx.fillStyle = "#0F766E";
+    ctx.font = '700 34px "Segoe UI", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`BMI ${bmiText}`, 256, 390);
+
+    ctx.fillStyle = "#4A5568";
+    ctx.font = '600 20px "Segoe UI", sans-serif';
+    ctx.fillText(unitText, 256, 424);
+  } else if (mode === "wave") {
+    drawBacklitGlow(ctx, 112, 146, 288, 220, 46);
+    const bars = 9;
+    const spacing = 24;
+    const startX = 256 - ((bars - 1) * spacing) / 2;
+    ctx.fillStyle = "#0F766E";
+    for (let i = 0; i < bars; i += 1) {
+      const dist = Math.abs(i - (bars - 1) / 2) / ((bars - 1) / 2);
+      const wave = isAnimationHalted()
+        ? 0.55
+        : 0.35 + 0.65 * Math.abs(Math.sin(animTime * 4.2 + i * 0.65));
+      const h = (26 + 76 * (1 - dist * 0.65)) * wave;
+      drawRoundedRectPath(ctx, startX + i * spacing - 5.5, 256 - h / 2, 11, h, 5.5);
+      ctx.fill();
+    }
+  } else if (mode === "error") {
+    drawBacklitGlow(ctx, 136, 136, 240, 240, 56);
+    ctx.beginPath();
+    ctx.arc(256, 242, 62, 0, Math.PI * 2);
+    ctx.fillStyle = "#FEE2E2";
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#B91C1C";
+    ctx.stroke();
+
+    ctx.fillStyle = "#B91C1C";
+    ctx.font = '700 66px "Segoe UI", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("!", 256, 244);
+
+    ctx.font = '600 22px "Segoe UI", sans-serif';
+    ctx.fillText("Check device", 256, 336);
+  }
+
+  chestTexture.needsUpdate = true;
+}
+
 function updateFraming(snap = false) {
   if (!camera || !renderer) {
     return;
@@ -118,21 +477,29 @@ function updateFraming(snap = false) {
   const aspect = width / height;
   camera.aspect = aspect;
 
-  // Frame full-body Baymax comfortably across 16:9, 16:10, ultrawide, and narrow resizes
   const fovRad = THREE.MathUtils.degToRad(camera.fov);
   const fitHeightZ = 1.38 / Math.tan(fovRad / 2);
   const fitWidthZ = 1.05 / (Math.tan(fovRad / 2) * Math.max(0.65, aspect));
   baseCameraZ = Math.max(3.45, fitHeightZ, fitWidthZ);
 
-  // Shift look target slightly right (moves Baymax cleanly left) when right-side drawer is open
   const drawerActiveDesktop = uiState.health_panel_open && width > 900;
   targetLookX = drawerActiveDesktop ? 0.56 : 0.0;
 
+  // Gently push camera closer toward Baymax's chest when diagnostic projection is active
+  const effScreen = resolveEffectiveChestScreen();
+  const focusChest =
+    !uiState.health_panel_open &&
+    (effScreen.mode === "scan" || effScreen.mode === "pain_scale" || effScreen.mode === "bmi");
+  targetCameraZ = focusChest ? baseCameraZ * 0.86 : baseCameraZ;
+  targetLookY = focusChest ? baymaxCenterY + 0.08 : baymaxCenterY - 0.03;
+
   if (snap || isAnimationHalted()) {
     currentLookX = targetLookX;
+    currentLookY = targetLookY;
+    currentCameraZ = targetCameraZ;
   }
-  camera.position.set(currentLookX * 0.35, baymaxCenterY + 0.14, baseCameraZ);
-  camera.lookAt(currentLookX, baymaxCenterY - 0.03, 0);
+  camera.position.set(currentLookX * 0.35, baymaxCenterY + 0.14, currentCameraZ);
+  camera.lookAt(currentLookX, currentLookY, 0);
   camera.updateProjectionMatrix();
 
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -170,6 +537,24 @@ function selectAnimationForState(stateName) {
   }
 }
 
+function syncChestScreenImmediate() {
+  const effScreen = resolveEffectiveChestScreen();
+  const active = effScreen.mode !== "off";
+  if (active) {
+    renderChestScreenCanvas(effScreen, elapsedSec);
+  }
+  if (chestScreenMat) {
+    if (isAnimationHalted()) {
+      chestOpacity = active ? 0.96 : 0.0;
+      chestScreenMat.opacity = chestOpacity;
+      if (chestScreenMesh) {
+        chestScreenMesh.visible = chestOpacity > 0.01;
+      }
+      renderSingleFrame();
+    }
+  }
+}
+
 function animateFrame(now) {
   rafId = null;
   if (!sceneReady || isAnimationHalted()) {
@@ -183,11 +568,36 @@ function animateFrame(now) {
     mixer.update(dt);
   }
 
-  // Smooth camera shift when Health History drawer opens or closes
+  // Smooth camera shift for Health History drawer and backlit chest focus
+  const lerpStep = Math.min(1, dt * 5.8);
+  let camMoved = false;
   if (Math.abs(targetLookX - currentLookX) > 0.001) {
-    currentLookX += (targetLookX - currentLookX) * Math.min(1, dt * 6.5);
-    camera.position.x = currentLookX * 0.35;
-    camera.lookAt(currentLookX, baymaxCenterY - 0.03, 0);
+    currentLookX += (targetLookX - currentLookX) * lerpStep;
+    camMoved = true;
+  }
+  if (Math.abs(targetLookY - currentLookY) > 0.001) {
+    currentLookY += (targetLookY - currentLookY) * lerpStep;
+    camMoved = true;
+  }
+  if (Math.abs(targetCameraZ - currentCameraZ) > 0.002) {
+    currentCameraZ += (targetCameraZ - currentCameraZ) * lerpStep;
+    camMoved = true;
+  }
+  if (camMoved) {
+    camera.position.set(currentLookX * 0.35, baymaxCenterY + 0.14, currentCameraZ);
+    camera.lookAt(currentLookX, currentLookY, 0);
+  }
+
+  // Update curved backlit chest projection texture & smooth opacity fade
+  const effScreen = resolveEffectiveChestScreen();
+  const targetOpacity = effScreen.mode !== "off" ? 0.96 : 0.0;
+  if (effScreen.mode !== "off") {
+    renderChestScreenCanvas(effScreen, elapsedSec);
+  }
+  if (chestScreenMat && chestScreenMesh) {
+    chestOpacity += (targetOpacity - chestOpacity) * Math.min(1, dt * 6.5);
+    chestScreenMat.opacity = chestOpacity;
+    chestScreenMesh.visible = chestOpacity > 0.01;
   }
 
   // Subtle state-reactive studio floor ring motion (MOTION 2)
@@ -198,9 +608,9 @@ function animateFrame(now) {
       floorRingMesh.scale.set(pulse, pulse, 1);
       floorRingMat.opacity = meta.ringOpacity * (0.78 + 0.22 * Math.sin(elapsedSec * 3.4));
     } else if (uiState.state === "looking") {
-      floorRingMesh.rotation.z = elapsedSec * 1.4;
-      const pulse = 1.0 + 0.04 * Math.sin(elapsedSec * 4.5);
+      const pulse = 1.0 + 0.05 * Math.sin(elapsedSec * 4.5);
       floorRingMesh.scale.set(pulse, pulse, 1);
+      floorRingMat.opacity = meta.ringOpacity * (0.76 + 0.24 * Math.sin(elapsedSec * 4.5));
     } else if (uiState.state === "error") {
       const pulse = 1.0 + 0.04 * Math.sin(elapsedSec * 5.0);
       floorRingMesh.scale.set(pulse, pulse, 1);
@@ -214,6 +624,29 @@ function animateFrame(now) {
   rafId = requestAnimationFrame(animateFrame);
 }
 
+function initChestScreenTexture() {
+  chestCanvas = document.createElement("canvas");
+  chestCanvas.width = CHEST_TEX_SIZE;
+  chestCanvas.height = CHEST_TEX_SIZE;
+  chestCtx = chestCanvas.getContext("2d");
+
+  chestTexture = new THREE.CanvasTexture(chestCanvas);
+  chestTexture.colorSpace = THREE.SRGBColorSpace;
+  chestTexture.flipY = false;
+  chestTexture.anisotropy = 4;
+
+  chestScreenMat = new THREE.MeshBasicMaterial({
+    map: chestTexture,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false,
+  });
+}
+
 function initThreeStudio() {
   try {
     renderer = new THREE.WebGLRenderer({
@@ -222,7 +655,7 @@ function initThreeStudio() {
       alpha: false,
       powerPreference: "low-power",
     });
-  } catch (err) {
+  } catch (_err) {
     showFallback("WebGL could not start on this display. Voice controls and health history remain active.");
     return;
   }
@@ -237,7 +670,6 @@ function initThreeStudio() {
 
   camera = new THREE.PerspectiveCamera(34, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 40);
 
-  // Procedural soft clinical studio reflections via RoomEnvironment (zero external HDRI)
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTexture;
@@ -246,7 +678,6 @@ function initThreeStudio() {
   }
   pmrem.dispose();
 
-  // Soft 3-point clinical vinyl studio lights
   const hemi = new THREE.HemisphereLight(0xffffff, 0xd8e0ec, 0.9);
   scene.add(hemi);
 
@@ -262,7 +693,6 @@ function initThreeStudio() {
   rimLight.position.set(0.3, 3.0, -3.4);
   scene.add(rimLight);
 
-  // Subtle soft studio floor disc
   const floorGeo = new THREE.CircleGeometry(6.5, 64);
   const floorMat = new THREE.MeshStandardMaterial({
     color: 0xe6ebf2,
@@ -274,7 +704,6 @@ function initThreeStudio() {
   floorMesh.position.y = -0.002;
   scene.add(floorMesh);
 
-  // Soft radial contact shadow under Baymax's feet
   const shadowCanvas = document.createElement("canvas");
   shadowCanvas.width = 128;
   shadowCanvas.height = 128;
@@ -296,7 +725,6 @@ function initThreeStudio() {
   shadowDisc.position.y = 0.001;
   scene.add(shadowDisc);
 
-  // State-reactive studio ring around Baymax's feet
   const ringGeo = new THREE.RingGeometry(0.66, 0.70, 72);
   floorRingMat = new THREE.MeshBasicMaterial({
     color: STATE_META.idle.ringColor,
@@ -310,6 +738,8 @@ function initThreeStudio() {
   floorRingMesh.position.y = 0.002;
   scene.add(floorRingMesh);
 
+  initChestScreenTexture();
+
   const loader = new GLTFLoader();
   loader.load(
     "./assets/baymax.glb",
@@ -317,7 +747,15 @@ function initThreeStudio() {
       const model = gltf.scene;
       scene.add(model);
 
-      // Compute grounded bounding box to frame Baymax reliably
+      model.traverse((obj) => {
+        if (obj.isMesh && obj.name === "ChestScreen_Mesh") {
+          obj.material = chestScreenMat;
+          obj.renderOrder = 2;
+          obj.visible = false;
+          chestScreenMesh = obj;
+        }
+      });
+
       const box = new THREE.Box3().setFromObject(model);
       const center = new THREE.Vector3();
       box.getCenter(center);
@@ -338,6 +776,7 @@ function initThreeStudio() {
       sceneLoading.hidden = true;
       sceneFallback.hidden = true;
       selectAnimationForState(uiState.state);
+      syncChestScreenImmediate();
       updateFraming(true);
       startLoopIfAllowed();
     },
@@ -478,6 +917,7 @@ function applyState(snapshot) {
   uiState.health_logs_loading = Boolean(snapshot.health_logs_loading);
   uiState.health_logs = Array.isArray(snapshot.health_logs) ? snapshot.health_logs : [];
   uiState.health_logs_error = snapshot.health_logs_error || null;
+  uiState.chest_screen = snapshot.chest_screen || null;
 
   if (JSON.stringify(uiState.health_logs) !== prevLogsKey) {
     uiState.page = 0;
@@ -486,6 +926,8 @@ function applyState(snapshot) {
   renderStatusBar();
   renderHealthDrawer();
   selectAnimationForState(uiState.state);
+  syncChestScreenImmediate();
+  updateFraming(false);
 }
 
 function setPaused(paused) {
@@ -510,6 +952,7 @@ btnMotion.addEventListener("click", () => {
   updateMotionButton();
   if (isAnimationHalted()) {
     stopLoop();
+    syncChestScreenImmediate();
     renderSingleFrame();
   } else {
     startLoopIfAllowed();
@@ -568,6 +1011,7 @@ reducedMotionQuery.addEventListener("change", (event) => {
   updateMotionButton();
   if (isAnimationHalted()) {
     stopLoop();
+    syncChestScreenImmediate();
     renderSingleFrame();
   } else {
     startLoopIfAllowed();
@@ -577,6 +1021,7 @@ reducedMotionQuery.addEventListener("change", (event) => {
 window.baymaxUI = {
   applyState,
   setPaused,
+  hasChestScreen: () => Boolean(chestScreenMesh),
 };
 
 window.addEventListener("pywebviewready", async () => {
