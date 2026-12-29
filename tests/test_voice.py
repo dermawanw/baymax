@@ -617,4 +617,91 @@ def test_reply_asks_pain_scale_and_voice_loop_emits_chest_screen_for_tools_and_p
     assert any(ev.chest_screen == {"mode": "bmi", "bmi": 21.97, "unit": "kg/m^2"} for ev in events_seen)
 
 
+def test_voice_system_prompt_is_bilingual_honest_and_gesture_aware():
+    prompt_lower = VOICE_SYSTEM_PROMPT.lower()
+    assert "calculate_bmi" in VOICE_SYSTEM_PROMPT
+    assert "log_health_note" in VOICE_SYSTEM_PROMPT
+    assert "get_recent_health_logs" in VOICE_SYSTEM_PROMPT
+    assert "inspect_camera" in VOICE_SYSTEM_PROMPT
+    assert "show_chest_screen" in VOICE_SYSTEM_PROMPT
+    assert "control_baymax" in VOICE_SYSTEM_PROMPT
+    assert "[gesture:" in prompt_lower
+    assert "indonesia" in prompt_lower or "same language" in prompt_lower
+    assert "not sure" in prompt_lower or "do not know" in prompt_lower or "invent" in prompt_lower
+    assert "doctor" in prompt_lower or "medical professional" in prompt_lower
+
+
+def test_run_voice_loop_passes_extra_tools_emits_gesture_and_handles_agentic_minimize():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    events_seen = []
+    spoken = []
+    orig_emit = ctrl.emit
+
+    def recording_emit(ev):
+        events_seen.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    long_reply = (
+        "Kurang tidur membuat sistem saraf lelah dan bisa memicu pusing ringan. "
+        "Cobalah cukup istirahat dan minum air, lalu konsultasikan ke dokter jika sering berulang."
+    )
+    transcripts = iter(
+        [
+            "Kenapa kepala saya pusing kalau kurang tidur? Sembunyi dulu habis jawab ya.",
+            "Stop your system.",
+        ]
+    )
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            spoken.append(text)
+
+    def fake_turn(
+        history,
+        user_text,
+        *,
+        images=None,
+        system_prompt="",
+        extra_tools=None,
+        on_tool_call=None,
+        on_tool_result=None,
+        on_gesture=None,
+    ):
+        assert extra_tools is not None
+        assert "control_baymax" in extra_tools
+        extra_tools["control_baymax"](action="minimize")
+        if on_gesture:
+            on_gesture("explain")
+        return long_reply
+
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=parse_args(["--manual", "--ui"]),
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=fake_turn,
+    )
+
+    speaking_ev = next(ev for ev in events_seen if ev.state is BaymaxState.SPEAKING)
+    assert speaking_ev.gesture == "explain"
+    # Full explanation must not be truncated at 64 chars.
+    assert len(speaking_ev.subtitle) > 64
+    assert speaking_ev.subtitle == long_reply
+    assert any(ev.minimize_window for ev in events_seen)
+    assert long_reply in spoken
+
+
 

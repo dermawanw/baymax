@@ -7,19 +7,21 @@ from faster_whisper import WhisperModel
 from baymax.vad import FRAME_SAMPLES, SAMPLE_RATE, SileroVAD, SpeechEndpointDetector
 
 INITIAL_PROMPT = (
-    "Hello Baymax. Log a health note, pain scale 1 to 10, "
+    "Hello Baymax. Halo Baymax. Log a health note, pain scale 1 to 10, "
     "calculate my BMI, weight in kilograms, height in centimeters. "
     "Show my recent health logs, health history, close health logs, "
     "hide health history, close panel, dismiss. "
-    "Minimize window, hide Baymax, step back. "
-    "Look at this, what do you see, can you see me, look again. "
+    "Minimize window, hide Baymax, step back, sembunyi dulu. "
+    "Look at this, what do you see, can you see me, look again, coba lihat ini. "
+    "Kenapa penyebab ini terjadi, sakit kepala, pusing, demam, konsultasi dokter. "
     "Stop your system, I am satisfied with my care."
 )
 
 
 class BaymaxSTT:
-    def __init__(self, model_size: str = "base.en") -> None:
+    def __init__(self, model_size: str = "small", language: str | None = None) -> None:
         self.model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        self.language = language
         self._vad: SileroVAD | None = None
 
     def _get_vad(self) -> SileroVAD:
@@ -115,7 +117,7 @@ class BaymaxSTT:
             return ""
         segments, _ = self.model.transcribe(
             audio,
-            language="en",
+            language=self.language,
             initial_prompt=INITIAL_PROMPT,
         )
         return " ".join(seg.text.strip() for seg in segments).strip()

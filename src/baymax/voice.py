@@ -4,33 +4,51 @@ import re
 import threading
 import time
 from baymax.brain import run_turn
+from baymax.session import BaymaxSession
 from baymax.state import (
     BaymaxState,
     OverlayController,
     UIEvent,
-    extract_chest_screen_from_tool_result,
-    parse_health_logs_tool_result,
 )
 from baymax.vision import VisionError, capture_webcam_bytes
 from baymax.wake import DEFAULT_THRESHOLD, get_default_wake_model
 
 VOICE_SYSTEM_PROMPT = (
-    "You are Baymax, a calm, empathetic, and concise personal healthcare companion. "
-    "Respond in natural spoken English in 1 to 3 short sentences. "
-    "You are communicating by voice: you hear the user through a microphone "
-    "(transcribed speech) and reply aloud through a speaker, so do not claim "
-    "you can only read typed text or cannot hear them. "
-    "VISION RULE: You can directly see any attached image snapshot. When a snapshot "
-    "is attached, describe what you observe cautiously and directly without making "
-    "a clinical diagnosis, and advise seeing a medical professional for concerning "
-    "symptoms or medication checks. "
-    "Do not use Markdown, bullet points, asterisks, or emojis. "
-    "TOOL RULE: If the user asks to calculate BMI, log a health note or symptom, "
-    "or check recent health logs, you MUST immediately call the appropriate tool "
-    "(calculate_bmi, log_health_note, or get_recent_health_logs) before answering. "
-    "Never claim you logged or checked something unless the tool actually ran. "
-    "You are not a doctor and do not give clinical diagnoses; advise seeing a medical "
-    "professional for serious symptoms."
+    "You are Baymax, a warm, honest, calm, and empathetic personal healthcare companion. "
+    "LANGUAGE AND FREE-FORM Q&A: Reply naturally in the same language as the user "
+    "(Indonesian or English). You may answer open-ended questions freely, including why symptoms "
+    "happen, how the body works, daily wellness tips, follow-up questions, and everyday topics. "
+    "Keep spoken replies clear, natural, and concise (usually 2 to 4 clear sentences, longer only "
+    "when explaining causes carefully). Do not use Markdown, bullet points, asterisks, or emojis. "
+    "MODALITY: You are communicating with a user who can speak through a microphone and hear "
+    "responses through a speaker or read them in the 3D window, so do not claim you can only "
+    "read typed text or cannot hear them. "
+    "ANTI-HALLUCINATION AND HONESTY: Never invent facts, statistics, lab numbers, medication "
+    "names, or dosages. If you do not know or are not sure about a fact or unfamiliar medicine, "
+    "say so honestly instead of guessing. Never claim you logged, checked, or scanned something "
+    "unless the tool actually ran. "
+    "MEDICAL SAFETY BOUNDARY: You are not a doctor, do not give clinical diagnoses, and do not "
+    "prescribe medication dosages. For any health symptom, medical cause, or medication question, "
+    "ALWAYS advise consulting a doctor, pharmacist, or qualified medical professional (and seek "
+    "urgent medical care for red-flag symptoms). "
+    "VISION RULE: You can directly see any attached image snapshot. When a snapshot is attached, "
+    "describe what you observe cautiously and directly without making a clinical diagnosis, and "
+    "advise seeing a medical professional for concerning symptoms or medication checks. "
+    "TOOL RULES: "
+    "1. If the user asks to calculate BMI, log a health note or symptom, or check recent health "
+    "logs, you MUST immediately call calculate_bmi, log_health_note, or get_recent_health_logs "
+    "before answering. "
+    "2. If the user naturally asks you to look at or visually inspect something on camera (in "
+    "Indonesian or English), call inspect_camera before answering. "
+    "3. If the user naturally asks to hide/minimize the window, close health history, or end "
+    "the session, call control_baymax(action=...) before answering. "
+    "4. Leave the chest screen off for normal conversation. Call show_chest_screen ONLY when "
+    "asking/showing a 1-to-10 pain_scale or when a short visual summary card genuinely helps. "
+    "BODY GESTURE TAG: Start your final reply exactly once at the very beginning with one tag "
+    "matching what you are saying: [gesture:wave] (ONLY when greeting), [gesture:explain] (when "
+    "explaining causes or advice), [gesture:comfort] (when comforting or empathizing), "
+    "[gesture:nod] (when confirming or agreeing), [gesture:curious] (when asking a clarifying "
+    "question), or [gesture:calm] (for calm ordinary replies). Do not repeat the tag."
 )
 
 
@@ -321,42 +339,18 @@ def run_voice_loop(
     input_fn: Callable[[str], str] = input,
     turn_fn: Callable[..., str] = run_turn,
     capture_fn: Callable[[int], bytes] = capture_webcam_bytes,
+    session: BaymaxSession | None = None,
 ) -> None:
-    history: list[dict] = []
+    active_session = session or BaymaxSession(
+        controller=controller,
+        system_prompt=VOICE_SYSTEM_PROMPT,
+        vision_enabled=not args.no_vision,
+        camera_index=args.camera,
+        turn_fn=turn_fn,
+        capture_fn=capture_fn,
+        allow_window_control=controller is not None,
+    )
     first_turn = True
-    hold_error = False
-    turn_tool_screen = [False]
-
-    def _on_tool_call(fn_name: str, _tool_args: dict) -> None:
-        if fn_name == "get_recent_health_logs":
-            _emit_ui(
-                controller,
-                UIEvent(
-                    BaymaxState.THINKING,
-                    subtitle="Loading health history...",
-                    health_logs_loading=True,
-                ),
-            )
-
-    def _on_tool_result(fn_name: str, _tool_args: dict, result: str) -> None:
-        if fn_name == "get_recent_health_logs":
-            entries, error = parse_health_logs_tool_result(result)
-            _emit_ui(
-                controller,
-                UIEvent(
-                    BaymaxState.THINKING,
-                    health_logs=entries if error is None else None,
-                    health_logs_error=error,
-                ),
-            )
-            return
-        screen = extract_chest_screen_from_tool_result(fn_name, result)
-        if screen is not None:
-            turn_tool_screen[0] = True
-            _emit_ui(
-                controller,
-                UIEvent(BaymaxState.THINKING, subtitle="Thinking", chest_screen=screen),
-            )
 
     try:
         while True:
@@ -382,11 +376,14 @@ def run_voice_loop(
                 print(f"[Wake] '{label}' terdeteksi ({score:.2f})")
 
             first_turn = False
-            hold_error = False
-            turn_tool_screen[0] = False
             _emit_ui(
                 controller,
-                UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True, clear_chest_screen=True),
+                UIEvent(
+                    BaymaxState.LISTENING,
+                    subtitle="Listening",
+                    summon=True,
+                    clear_chest_screen=True,
+                ),
             )
             audio = stt.record_vad(stop_event=stop_event)
             if stop_event is not None and stop_event.is_set():
@@ -402,7 +399,10 @@ def run_voice_loop(
             print(f"Kamu   : {user_text}")
             if is_exit_command(user_text):
                 print(f"Baymax : {EXIT_REPLY}\n")
-                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=EXIT_REPLY))
+                _emit_ui(
+                    controller,
+                    UIEvent(BaymaxState.SPEAKING, subtitle=EXIT_REPLY, gesture="wave"),
+                )
                 tts.speak(EXIT_REPLY)
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE, shutdown=True))
                 break
@@ -419,6 +419,7 @@ def run_voice_loop(
                         BaymaxState.SPEAKING,
                         subtitle=CLOSE_PANEL_REPLY,
                         close_health_logs=True,
+                        gesture="nod",
                     ),
                 )
                 tts.speak(CLOSE_PANEL_REPLY)
@@ -427,13 +428,23 @@ def run_voice_loop(
 
             if controller is not None and is_minimize_command(user_text):
                 print(f"Baymax : {MINIMIZE_REPLY}\n")
-                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=MINIMIZE_REPLY))
+                _emit_ui(
+                    controller,
+                    UIEvent(BaymaxState.SPEAKING, subtitle=MINIMIZE_REPLY, gesture="nod"),
+                )
                 tts.speak(MINIMIZE_REPLY)
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE, minimize_window=True))
                 continue
 
             if is_vision_command(user_text) and not args.no_vision:
-                _emit_ui(controller, UIEvent(BaymaxState.LOOKING, subtitle="Looking"))
+                _emit_ui(
+                    controller,
+                    UIEvent(
+                        BaymaxState.LOOKING,
+                        subtitle="Looking",
+                        chest_screen={"mode": "scan"},
+                    ),
+                )
 
             images, vision_notice = resolve_vision_images(
                 user_text,
@@ -445,48 +456,40 @@ def run_voice_loop(
                 print(f"Baymax : {vision_notice}\n")
                 if vision_notice == VISION_ERROR_REPLY:
                     _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Camera error"))
-                    hold_error = True
                     tts.speak(vision_notice)
                 else:
-                    _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle="Vision disabled"))
+                    _emit_ui(
+                        controller,
+                        UIEvent(
+                            BaymaxState.SPEAKING,
+                            subtitle="Vision disabled",
+                            gesture="calm",
+                        ),
+                    )
                     tts.speak(vision_notice)
                     _emit_ui(controller, UIEvent(BaymaxState.IDLE))
                 continue
             if images is not None:
                 print(f"[Vision] Snapshot kamera {args.camera} diambil ({len(images[0])} bytes).")
 
-            _emit_ui(controller, UIEvent(BaymaxState.THINKING, subtitle="Thinking"))
             t1 = time.perf_counter()
             try:
-                reply = turn_fn(
-                    history,
+                outcome = active_session.run_user_turn(
                     user_text,
                     images=images,
-                    system_prompt=VOICE_SYSTEM_PROMPT,
-                    on_tool_call=_on_tool_call if controller is not None else None,
-                    on_tool_result=_on_tool_result if controller is not None else None,
+                    speak_fn=tts.speak,
+                    fallback_pain_scale_fn=reply_asks_pain_scale,
+                    auto_idle=True,
                 )
             except ConnectionError:
                 print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
                 _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
-                hold_error = True
                 continue
 
-            spoken = clean_for_speech(reply)
+            spoken = clean_for_speech(outcome.reply)
             print(f"Baymax : {spoken} ({time.perf_counter() - t1:.1f}s)\n")
-
-            if spoken:
-                speaking_screen = (
-                    {"mode": "pain_scale", "pain_scale": None}
-                    if (not turn_tool_screen[0] and reply_asks_pain_scale(spoken))
-                    else None
-                )
-                _emit_ui(
-                    controller,
-                    UIEvent(BaymaxState.SPEAKING, subtitle=spoken[:64], chest_screen=speaking_screen),
-                )
-                tts.speak(spoken)
-            _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+            if outcome.pending_action == "shutdown":
+                break
     except KeyboardInterrupt:
         print("\nSesi suara dihentikan.")
     finally:
