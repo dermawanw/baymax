@@ -104,7 +104,7 @@ function updateMotionButton() {
 }
 
 function renderSingleFrame() {
-  if (!renderer || !scene || !camera) {
+  if (uiState.windowPaused || !renderer || !scene || !camera) {
     return;
   }
   renderer.render(scene, camera);
@@ -417,8 +417,9 @@ function renderChestScreenCanvas(screenCfg, animTime) {
   } else if (mode === "bmi") {
     drawBacklitGlow(ctx, 116, 48, 280, 416, 40);
     drawHumanSilhouette(ctx, 256, 66, 0.78);
-    const bmiNum = Number(screenCfg.bmi);
-    const bmiText = Number.isFinite(bmiNum) ? bmiNum.toFixed(1) : "--";
+    const bmiValid =
+      typeof screenCfg.bmi === "number" && Number.isFinite(screenCfg.bmi) && screenCfg.bmi > 0;
+    const bmiText = bmiValid ? screenCfg.bmi.toFixed(1) : "--";
     const unitText = String(screenCfg.unit || "kg/m^2");
 
     ctx.fillStyle = "#0F766E";
@@ -947,13 +948,24 @@ function callHost(methodName) {
   }
 }
 
+function resetRestingRing() {
+  if (!floorRingMesh || !floorRingMat) {
+    return;
+  }
+  const meta = STATE_META[uiState.state] || STATE_META.idle;
+  floorRingMesh.scale.set(1, 1, 1);
+  floorRingMat.color.setHex(meta.ringColor);
+  floorRingMat.opacity = meta.ringOpacity;
+}
+
 btnMotion.addEventListener("click", () => {
   uiState.userMotionPaused = !uiState.userMotionPaused;
   updateMotionButton();
   if (isAnimationHalted()) {
     stopLoop();
+    resetRestingRing();
     syncChestScreenImmediate();
-    renderSingleFrame();
+    updateFraming(true);
   } else {
     startLoopIfAllowed();
   }
@@ -1011,8 +1023,9 @@ reducedMotionQuery.addEventListener("change", (event) => {
   updateMotionButton();
   if (isAnimationHalted()) {
     stopLoop();
+    resetRestingRing();
     syncChestScreenImmediate();
-    renderSingleFrame();
+    updateFraming(true);
   } else {
     startLoopIfAllowed();
   }

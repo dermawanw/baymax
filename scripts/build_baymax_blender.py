@@ -965,24 +965,19 @@ def _key_bones(
 
 
 def _sway_pose(shift: float, lean_deg: float = 4.0) -> dict[str, dict[str, tuple[float, float, float]]]:
-    """Build a natural left-right Baymax marshmallow weight shift keeping feet grounded.
+    """Build a natural left-right Baymax marshmallow upper-body sway with 0mm foot slide.
 
-    shift > 0 sways toward viewer's right (+X_world); shift < 0 sways toward viewer's left (-X_world).
-    Pelvis local +X points toward -X_world, so loc.x = -shift moves toward +X_world.
+    Because Thigh/Shin/Foot branch from Pelvis (below Spine), driving lateral sway through Spine
+    and Chest rocks the entire plump belly, chest, arms, and head smoothly left/right while keeping
+    feet 100% locked flat at Z = 0. Spine local +X points toward -X_world and local +Y points +Z_world.
     """
     return {
-        "Pelvis": {
-            "loc": (-shift, 0.0, -abs(shift) * 0.14),
-            "rot": (0.0, 0.0, -lean_deg * 0.55),
+        "Spine": {
+            "loc": (-shift, -abs(shift) * 0.14, 0.0),
+            "rot": (0.0, 0.0, -lean_deg * 0.85),
         },
-        "Spine": {"rot": (0.0, 0.0, -lean_deg * 0.75)},
-        "Chest": {"rot": (0.0, 0.0, -lean_deg * 0.55)},
-        "Head": {"rot": (0.0, 0.0, lean_deg * 0.65)},
-        # Subtle hip/shin counter-lean keeps soles planted smoothly on Z = 0
-        "Thigh_L": {"rot": (0.0, 0.0, -lean_deg * 0.55)},
-        "Thigh_R": {"rot": (0.0, 0.0, -lean_deg * 0.55)},
-        "Shin_L": {"rot": (0.0, 0.0, lean_deg * 0.35)},
-        "Shin_R": {"rot": (0.0, 0.0, lean_deg * 0.35)},
+        "Chest": {"rot": (0.0, 0.0, -lean_deg * 0.65)},
+        "Head": {"rot": (0.0, 0.0, lean_deg * 0.70)},
     }
 
 
@@ -1020,19 +1015,35 @@ def _fingers_pose(
     }
 
 
+def _key_blink_frames(arm_obj: bpy.types.Object, blink_frames: list[int], end_frame: int) -> None:
+    """Key crisp 6-frame eye blinks independently so body sway/wave loops stay evenly spaced."""
+    eye_bones = ("EyeBlink_L", "EyeBlink_R")
+
+    def set_eyes(frame: int, scale_y: float) -> None:
+        for bname in eye_bones:
+            pb = arm_obj.pose.bones[bname]
+            pb.scale = (1.0, scale_y, 1.0)
+            pb.keyframe_insert(data_path="scale", frame=frame)
+
+    set_eyes(1, 1.0)
+    for bf in blink_frames:
+        set_eyes(max(2, bf - 3), 1.0)
+        set_eyes(bf, 0.08)
+        set_eyes(min(end_frame - 1, bf + 3), 1.0)
+    set_eyes(end_frame, 1.0)
+
+
 def build_animations(arm_obj: bpy.types.Object) -> None:
     bpy.context.scene.render.fps = 30
     bpy.context.view_layer.objects.active = arm_obj
     bpy.ops.object.mode_set(mode="POSE")
 
+    # Animate Spine upward + arms/fingers so Pelvis/Thigh/Shin/Foot remain 100% locked flat on Z=0
     animated_bones = [
-        "Pelvis",
         "Spine",
         "Chest",
         "Neck",
         "Head",
-        "EyeBlink_L",
-        "EyeBlink_R",
         "Shoulder_L",
         "UpperArm_L",
         "Forearm_L",
@@ -1049,10 +1060,6 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         "Index_R",
         "Middle_R",
         "Ring_R",
-        "Thigh_L",
-        "Shin_L",
-        "Thigh_R",
-        "Shin_R",
     ]
 
     if arm_obj.animation_data is None:
@@ -1062,12 +1069,14 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         name: str,
         end_frame: int,
         keyframes: list[tuple[int, dict[str, dict[str, tuple[float, float, float]]]]],
+        blink_frames: list[int] | None = None,
     ) -> None:
         action = bpy.data.actions.new(name=name)
         action.use_fake_user = True
         arm_obj.animation_data.action = action
         for frame, pose in keyframes:
             _key_bones(arm_obj, frame, pose, animated_bones)
+        _key_blink_frames(arm_obj, blink_frames or [], end_frame)
 
         track = arm_obj.animation_data.nla_tracks.new()
         track.name = name
@@ -1129,22 +1138,17 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         _fingers_pose("L", thumb=(3.0, 0.0, 3.0), index=(0.0, 0.0, -8.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -12.0)),
         _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -12.0), middle=(0.0, 0.0, -10.0), ring=(0.0, 0.0, -8.0)),
     )
-    idle_blink = _merge_poses(
-        idle_center,
-        {"EyeBlink_L": {"scale": (1.0, 0.08, 1.0)}, "EyeBlink_R": {"scale": (1.0, 0.08, 1.0)}},
-    )
     make_clip(
         "Idle",
         120,
         [
             (1, idle_center),
-            (30, idle_left),
-            (58, idle_center),
-            (62, idle_blink),
-            (66, idle_center),
-            (92, idle_right),
+            (31, idle_left),
+            (61, idle_center),
+            (91, idle_right),
             (120, idle_center),
         ],
+        blink_frames=[64],
     )
 
     # 2. Listening (96 frames = 3.2s): attentive lean + gentle left-right sway + curious head tilt + open welcoming palms/fingers
@@ -1180,21 +1184,15 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 14.0), middle=(0.0, 0.0, 12.0), ring=(0.0, 0.0, 10.0)),
         _fingers_pose("R", thumb=(14.0, 0.0, -12.0), index=(0.0, 0.0, -18.0), middle=(0.0, 0.0, -16.0), ring=(0.0, 0.0, -12.0)),
     )
-    listen_blink = _merge_poses(
-        listen_l,
-        {"EyeBlink_L": {"scale": (1.0, 0.08, 1.0)}, "EyeBlink_R": {"scale": (1.0, 0.08, 1.0)}},
-    )
     make_clip(
         "Listening",
         96,
         [
             (1, listen_l),
-            (48, listen_r),
-            (72, listen_l),
-            (76, listen_blink),
-            (80, listen_l),
+            (49, listen_r),
             (96, listen_l),
         ],
+        blink_frames=[74],
     )
 
     # 3. Looking (96 frames = 3.2s): subtle peering sway synchronized with left-right visual scan (chest clear!)
@@ -1243,22 +1241,17 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         _fingers_pose("L", thumb=(6.0, 0.0, 6.0), index=(0.0, 0.0, 6.0), middle=(0.0, 0.0, 4.0), ring=(0.0, 0.0, 2.0)),
         _fingers_pose("R", thumb=(14.0, 0.0, -10.0), index=(0.0, 0.0, -16.0), middle=(0.0, 0.0, -14.0), ring=(0.0, 0.0, -10.0)),
     )
-    look_blink = _merge_poses(
-        look_center,
-        {"EyeBlink_L": {"scale": (1.0, 0.08, 1.0)}, "EyeBlink_R": {"scale": (1.0, 0.08, 1.0)}},
-    )
     make_clip(
         "Looking",
         96,
         [
             (1, look_center),
-            (24, look_left),
-            (46, look_center),
-            (49, look_blink),
-            (52, look_center),
-            (74, look_right),
+            (25, look_left),
+            (49, look_center),
+            (73, look_right),
             (96, look_center),
         ],
+        blink_frames=[49],
     )
 
     # 4. Thinking (108 frames = 3.6s): calm rocking left-right sway + right hand lifted beside chest with staggered finger ripple
@@ -1357,22 +1350,17 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         _fingers_pose("R", thumb=(12.0, 0.0, -12.0), index=(0.0, 0.0, -10.0), middle=(0.0, 0.0, -8.0), ring=(0.0, 0.0, -6.0)),
         _fingers_pose("L", thumb=(16.0, 0.0, 16.0), index=(0.0, 0.0, 24.0), middle=(0.0, 0.0, 22.0), ring=(0.0, 0.0, 18.0)),
     )
-    speak_blink = _merge_poses(
-        speak_wave_out,
-        {"EyeBlink_L": {"scale": (1.0, 0.08, 1.0)}, "EyeBlink_R": {"scale": (1.0, 0.08, 1.0)}},
-    )
     make_clip(
         "Speaking",
         96,
         [
             (1, speak_wave_out),
-            (24, speak_wave_in),
-            (48, speak_wave_out),
-            (72, speak_wave_in),
-            (82, speak_blink),
-            (86, speak_wave_out),
+            (25, speak_wave_in),
+            (49, speak_wave_out),
+            (73, speak_wave_in),
             (96, speak_wave_out),
         ],
+        blink_frames=[78],
     )
 
     # 6. Error (96 frames = 3.2s): comforting left-right sway + gentle head shake + open palms outward/upward

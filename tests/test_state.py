@@ -310,4 +310,44 @@ def test_extract_chest_screen_from_tool_result_and_controller_lifecycle():
     assert ctrl.to_snapshot()["chest_screen"] is None
 
 
+def test_chest_screen_rejects_non_finite_and_bool_and_clears_on_suppressed_or_error_tick():
+    assert extract_chest_screen_from_tool_result("calculate_bmi", '{"bmi": NaN}') is None
+    assert extract_chest_screen_from_tool_result("calculate_bmi", '{"bmi": Infinity}') is None
+    assert extract_chest_screen_from_tool_result("calculate_bmi", '{"bmi": "NaN"}') is None
+    assert extract_chest_screen_from_tool_result("calculate_bmi", '{"bmi": true}') is None
+    assert extract_chest_screen_from_tool_result(
+        "log_health_note", '{"status": "saved", "entry": {"pain_scale": true}}'
+    ) is None
+    assert extract_chest_screen_from_tool_result(
+        "log_health_note", '{"status": "saved", "entry": {"note": "missing pain"}}'
+    ) is None
+
+    # Suppressed mid-turn tool result must NOT populate chest_screen.
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=1.0)
+    ctrl.request_minimize(now=2.0)
+    ctrl.emit(UIEvent(BaymaxState.THINKING, chest_screen={"mode": "bmi", "bmi": 22.0, "unit": "kg/m^2"}))
+    ctrl.drain(now=3.0)
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+    # ERROR without explicit chest_screen clears prior tool screen; tick() ERROR -> IDLE keeps it cleared.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=4.0)
+    ctrl.emit(UIEvent(BaymaxState.THINKING, chest_screen={"mode": "pain_scale", "pain_scale": 5}))
+    ctrl.drain(now=5.0)
+    assert ctrl.to_snapshot()["chest_screen"] is not None
+    ctrl.emit(UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
+    ctrl.drain(now=6.0)
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+    # Even if an ERROR event carried a screen, tick() reverting ERROR -> IDLE clears it.
+    ctrl.emit(UIEvent(BaymaxState.ERROR, subtitle="Error", chest_screen={"mode": "error"}))
+    ctrl.drain(now=7.0)
+    assert ctrl.tick(now=10.0) is True
+    assert ctrl.current_state is BaymaxState.IDLE
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+
+
 

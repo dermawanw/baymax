@@ -65,3 +65,59 @@ def test_baymax_glb_contains_articulated_finger_bones_and_uv_mapped_chest_screen
     screen_mesh = gltf["meshes"][mesh_idx]
     assert any("TEXCOORD_0" in prim.get("attributes", {}) for prim in screen_mesh.get("primitives", []))
 
+
+def _read_glb_chunks(path: Path) -> tuple[dict, bytes]:
+    raw = path.read_bytes()
+    magic, version, length = struct.unpack_from("<4sII", raw, 0)
+    assert magic == b"glTF"
+    assert version == 2
+    assert length == len(raw)
+    json_len, json_type = struct.unpack_from("<II", raw, 12)
+    assert json_type == 0x4E4F534A
+    gltf = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    bin_offset = 20 + json_len
+    bin_len, bin_type = struct.unpack_from("<II", raw, bin_offset)
+    assert bin_type == 0x004E4942
+    return gltf, raw[bin_offset + 8 : bin_offset + 8 + bin_len]
+
+
+def _read_accessor_floats(gltf: dict, bin_chunk: bytes, acc_idx: int) -> list[tuple[float, ...]]:
+    acc = gltf["accessors"][acc_idx]
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    comps = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
+    offset = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    stride = bv.get("byteStride") or (comps * 4)
+    out = []
+    for i in range(acc["count"]):
+        out.append(struct.unpack_from(f"<{comps}f", bin_chunk, offset + i * stride))
+    return out
+
+
+def test_baymax_glb_keeps_feet_grounded_without_pelvis_slide_and_avoids_frozen_loop_tails():
+    gltf, bin_chunk = _read_glb_chunks(GLB_PATH)
+    nodes = gltf["nodes"]
+
+    lower_body_indices = {
+        idx
+        for idx, node in enumerate(nodes)
+        if node.get("name") in {"Pelvis", "Thigh_L", "Thigh_R", "Shin_L", "Shin_R", "Foot_L", "Foot_R"}
+    }
+    assert lower_body_indices
+
+    for anim in gltf.get("animations", []):
+        samplers = anim.get("samplers", [])
+        for ch in anim.get("channels", []):
+            target = ch.get("target", {})
+            node_idx = target.get("node")
+            if node_idx not in lower_body_indices:
+                continue
+            values = _read_accessor_floats(gltf, bin_chunk, samplers[ch["sampler"]]["output"])
+            for axis in range(len(values[0])):
+                span = max(v[axis] for v in values) - min(v[axis] for v in values)
+                assert span < 1e-4, (
+                    f"Clip {anim.get('name')} moves lower-body node {nodes[node_idx].get('name')} "
+                    f"on {target.get('path')} axis {axis} by {span:.5f}"
+                )
+
+
+

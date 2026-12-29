@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum
 import json
+import math
 import queue
 import time
 
@@ -54,19 +55,29 @@ def extract_chest_screen_from_tool_result(
         entry = payload.get("entry")
         if payload.get("status") != "saved" or not isinstance(entry, dict):
             return None
+        if "pain_scale" not in entry:
+            return None
+        raw_pain = entry["pain_scale"]
+        if isinstance(raw_pain, bool):
+            return None
         try:
-            pain = max(0, min(10, int(entry.get("pain_scale", 0))))
+            pain_float = float(raw_pain)
         except (TypeError, ValueError):
             return None
+        if not math.isfinite(pain_float):
+            return None
+        pain = max(0, min(10, int(pain_float)))
         return {"mode": "pain_scale", "pain_scale": pain}
 
     if fn_name == "calculate_bmi":
         raw_bmi = payload.get("bmi")
+        if isinstance(raw_bmi, bool):
+            return None
         try:
             bmi_val = float(raw_bmi)
         except (TypeError, ValueError):
             return None
-        if bmi_val <= 0:
+        if not math.isfinite(bmi_val) or bmi_val <= 0:
             return None
         unit = str(payload.get("unit") or "kg/m^2")
         return {"mode": "bmi", "bmi": round(bmi_val, 2), "unit": unit}
@@ -183,15 +194,17 @@ class OverlayController:
             self.request_minimize(now)
             return
 
-        if event.clear_chest_screen or (event.state is BaymaxState.IDLE and event.chest_screen is None):
-            self.chest_screen = None
-        if event.chest_screen is not None:
-            self.chest_screen = dict(event.chest_screen)
-
         if event.summon or (
             event.state is BaymaxState.LISTENING and prev_state is BaymaxState.IDLE
         ):
             self.suppressed = False
+
+        if event.clear_chest_screen or (
+            event.state in {BaymaxState.IDLE, BaymaxState.ERROR} and event.chest_screen is None
+        ):
+            self.chest_screen = None
+        elif event.chest_screen is not None and not self.suppressed:
+            self.chest_screen = dict(event.chest_screen)
 
         if event.close_health_logs:
             self.health_panel_open = False
@@ -267,6 +280,7 @@ class OverlayController:
         if self.current_state is BaymaxState.ERROR:
             self.current_state = BaymaxState.IDLE
             self.subtitle = ""
+            self.chest_screen = None
         if self.suppressed:
             self.visible = False
         else:

@@ -178,16 +178,34 @@ def is_minimize_command(text: str) -> bool:
     return False
 
 
-_PAIN_QUESTION_RE = re.compile(
-    r"\b(?:scale of (?:one|1) to (?:ten|10)|rate your pain|pain scale|1 to 10)\b"
+_PAIN_PROMPT_CUE_RE = re.compile(
+    r"\b(?:rate|would you|could you|can you|how (?:bad|severe|much|intense)|"
+    r"tell me|let me know|share|please)\b"
+)
+_PAIN_NON_PROMPT_RE = re.compile(
+    r"\b(?:you logged|i logged|could not save|cannot save|cant save)\b"
+)
+_PAIN_SCALE_RANGE_RE = re.compile(
+    r"\b(?:scale (?:of|from) (?:zero|0|one|1) (?:to )?(?:ten|10)|"
+    r"rate (?:your|the)(?: \w+){0,2} (?:pain|discomfort)|"
+    r"(?:pain|discomfort|hurt|ache)\b.*\b(?:zero|0|one|1) (?:to )?(?:ten|10)|"
+    r"(?:zero|0|one|1) (?:to )?(?:ten|10)\b.*\b(?:pain|discomfort|hurt|ache)|"
+    r"(?:your|a) pain scale)\b"
 )
 
 
 def reply_asks_pain_scale(text: str) -> bool:
-    normalized = _normalize_command(text)
-    if not normalized:
+    if not text or not text.strip():
         return False
-    return bool(_PAIN_QUESTION_RE.search(normalized))
+    # Replace hyphens/slashes with spaces so "1-10" and "one-to-ten" tokenize cleanly.
+    spaced = re.sub(r"[-/]+", " ", text.lower())
+    normalized = _normalize_command(spaced)
+    if not normalized or _PAIN_NON_PROMPT_RE.search(normalized):
+        return False
+    is_prompt = ("?" in text) or bool(_PAIN_PROMPT_CUE_RE.search(normalized))
+    if not is_prompt:
+        return False
+    return bool(_PAIN_SCALE_RANGE_RE.search(normalized))
 
 
 def is_vision_command(text: str) -> bool:

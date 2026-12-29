@@ -349,5 +349,11 @@ def test_web_app_binds_curved_chest_screen_and_supports_all_backlit_modes():
     assert any(s.get("mode") == "pain_scale" for s in screens)
     assert any(s.get("mode") == "bmi" for s in screens)
 
+    # Defensive guards verified: minimized 0% GPU render guard, positive finite BMI check, and framing snap on pause.
+    assert "if (uiState.windowPaused || !renderer" in js
+    assert 'typeof screenCfg.bmi === "number"' in js
+    assert "updateFraming(true);" in js
+
+
 
 

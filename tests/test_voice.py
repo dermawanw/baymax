@@ -531,10 +531,28 @@ def test_voice_main_fails_fast_when_pywebview_missing_without_starting_worker(mo
 
 
 def test_reply_asks_pain_scale_and_voice_loop_emits_chest_screen_for_tools_and_pain_questions():
-    assert reply_asks_pain_scale("On a scale of one to ten, how would you rate your pain?") is True
-    assert reply_asks_pain_scale("Please rate your pain from 1 to 10.") is True
-    assert reply_asks_pain_scale("Could you share your pain scale?") is True
-    assert reply_asks_pain_scale("Drink plenty of water and rest.") is False
+    for prompt in (
+        "On a scale of one to ten, how would you rate your pain?",
+        "On a scale from one to ten, how much does it hurt?",
+        "On a scale of 1-10, how bad is your headache?",
+        "On a scale of one-to-ten, how severe is the pain?",
+        "On a scale of 0 to 10, how would you rate your discomfort?",
+        "How would you rate your back pain?",
+        "How would you rate the pain right now?",
+        "Please rate your pain from 1 to 10.",
+        "Could you share your pain scale?",
+    ):
+        assert reply_asks_pain_scale(prompt) is True, prompt
+
+    for non_prompt in (
+        "Drink plenty of water and rest.",
+        "Symptoms usually improve within 1 to 10 days.",
+        "Rest for 1 to 10 minutes and drink water.",
+        "You logged a headache with a pain scale of 3 yesterday.",
+        "I could not save your pain scale right now.",
+        "A pain scale helps doctors understand your discomfort.",
+    ):
+        assert reply_asks_pain_scale(non_prompt) is False, non_prompt
 
     ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
     events_seen = []
