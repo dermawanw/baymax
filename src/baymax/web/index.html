@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Baymax</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <header class="top-bar">
+      <div class="brand-mark">
+        <svg class="baymax-emblem" width="38" height="22" viewBox="0 0 38 22" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="36" height="20" rx="10" fill="#FFFFFF" stroke="#D8DEE6" stroke-width="1.5" />
+          <circle cx="12.5" cy="11" r="2.7" fill="#1A1D21" />
+          <circle cx="25.5" cy="11" r="2.7" fill="#1A1D21" />
+          <line x1="15.2" y1="11" x2="22.8" y2="11" stroke="#1A1D21" stroke-width="1.6" />
+        </svg>
+        <h1 class="brand-title">Baymax</h1>
+      </div>
+
+      <nav class="window-controls" aria-label="Window controls">
+        <button
+          type="button"
+          id="btn-motion"
+          class="control-btn"
+          aria-pressed="false"
+        >Pause animation</button>
+        <button
+          type="button"
+          id="btn-minimize"
+          class="control-btn"
+          aria-label="Minimize Baymax to background"
+        >Minimize</button>
+        <button
+          type="button"
+          id="btn-quit"
+          class="control-btn control-btn-quit"
+          aria-label="Quit Baymax"
+        >Quit</button>
+      </nav>
+    </header>
+
+    <main class="stage" id="stage">
+      <canvas
+        id="baymax-canvas"
+        class="baymax-canvas"
+        aria-label="3D Baymax personal healthcare companion"
+      ></canvas>
+
+      <div class="stage-overlay" id="scene-loading" role="status" aria-live="polite">
+        <svg class="fallback-emblem" width="76" height="44" viewBox="0 0 76 44" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="72" height="40" rx="20" fill="#FFFFFF" stroke="#D8DEE6" stroke-width="2" />
+          <circle cx="25" cy="22" r="5.5" fill="#1A1D21" />
+          <circle cx="51" cy="22" r="5.5" fill="#1A1D21" />
+          <line x1="30.5" y1="22" x2="45.5" y2="22" stroke="#1A1D21" stroke-width="2.6" />
+        </svg>
+        <p class="stage-overlay-title">Loading 3D Baymax...</p>
+      </div>
+
+      <div class="stage-overlay" id="scene-fallback" hidden role="alert">
+        <svg class="fallback-figure" width="120" height="148" viewBox="0 0 120 148" fill="none" aria-hidden="true">
+          <ellipse cx="60" cy="96" rx="42" ry="46" fill="#FFFFFF" stroke="#D8DEE6" stroke-width="2.2" />
+          <ellipse cx="60" cy="30" rx="24" ry="17" fill="#FFFFFF" stroke="#D8DEE6" stroke-width="2.2" />
+          <circle cx="50" cy="30" r="3.4" fill="#1A1D21" />
+          <circle cx="70" cy="30" r="3.4" fill="#1A1D21" />
+          <line x1="53.4" y1="30" x2="66.6" y2="30" stroke="#1A1D21" stroke-width="1.8" />
+          <circle cx="77" cy="70" r="7" fill="#F8F9FA" stroke="#D8DEE6" stroke-width="1.5" />
+        </svg>
+        <p class="stage-overlay-title">3D view unavailable</p>
+        <p class="stage-overlay-detail" id="scene-fallback-reason">Unable to initialize 3D view. Voice controls and health history remain active.</p>
+      </div>
+
+      <section class="status-dock" aria-label="Baymax status">
+        <div class="status-bar" id="status-bar" data-state="idle" role="status" aria-live="polite">
+          <div class="status-meta">
+            <span class="state-dot" id="state-dot" aria-hidden="true"></span>
+            <span class="state-label" id="state-label">Standby</span>
+          </div>
+          <p class="subtitle-text" id="subtitle-text">Say "Hey Baymax" whenever you need assistance.</p>
+        </div>
+      </section>
+    </main>
+
+    <aside class="health-drawer" id="health-drawer" aria-label="Health History" hidden>
+      <div class="drawer-header">
+        <h2 class="drawer-title" id="drawer-title">Health History (0)</h2>
+        <button
+          type="button"
+          id="btn-close-drawer"
+          class="icon-btn"
+          aria-label="Close health history"
+        >Close</button>
+      </div>
+
+      <div class="drawer-body" id="drawer-body">
+        <div class="drawer-state" id="drawer-loading" hidden>
+          <p class="drawer-state-text">Loading health history...</p>
+        </div>
+        <div class="drawer-state" id="drawer-empty" hidden>
+          <p class="drawer-state-text">No health logs recorded yet.</p>
+        </div>
+        <div class="drawer-state drawer-state-error" id="drawer-error" hidden>
+          <p class="drawer-state-title">Could not load health logs</p>
+          <p class="drawer-state-text" id="drawer-error-text"></p>
+        </div>
+        <ul class="log-list" id="log-list"></ul>
+      </div>
+
+      <footer class="drawer-footer" id="drawer-footer" hidden>
+        <button type="button" id="btn-prev-page" class="pager-btn">Prev</button>
+        <span class="pager-status" id="pager-status">Page 1 of 1</span>
+        <button type="button" id="btn-next-page" class="pager-btn">Next</button>
+      </footer>
+    </aside>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

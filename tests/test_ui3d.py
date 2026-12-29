@@ -166,3 +166,58 @@ def test_import_and_missing_pywebview_error_message(monkeypatch):
     msg = str(exc_info.value)
     assert "uv sync" in msg
     assert "--ui-mode 2d" in msg
+
+
+def test_web_bundle_files_exist_and_contain_zero_external_urls_or_em_dashes():
+    from baymax.ui3d import WEB_DIR
+
+    required = [
+        WEB_DIR / "index.html",
+        WEB_DIR / "styles.css",
+        WEB_DIR / "app.js",
+        WEB_DIR / "vendor" / "three.module.min.js",
+        WEB_DIR / "vendor" / "GLTFLoader.js",
+        WEB_DIR / "vendor" / "LICENSE",
+        WEB_DIR / "assets" / "baymax.glb",
+    ]
+    for path in required:
+        assert path.is_file(), f"Missing web asset: {path}"
+        assert path.stat().st_size > 0
+
+    for rel in ("index.html", "styles.css", "app.js"):
+        text = (WEB_DIR / rel).read_text(encoding="utf-8")
+        assert "http://" not in text and "https://" not in text, f"External URL found in {rel}"
+        assert "\u2014" not in text, f"Em dash found in {rel}"
+
+
+def test_web_bundle_meets_accessibility_offline_gpu_and_clip_contracts():
+    import re
+    from baymax.ui3d import WEB_DIR
+
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Semantic HTML5 landmarks and no zoom lock
+    for marker in ('<html lang="en">', "<title>", "<header", "<main", "<aside", "<h1", "<button"):
+        assert marker in html
+    assert "user-scalable=no" not in html.lower()
+    assert "maximum-scale=1" not in html.lower()
+
+    # Accessibility & antislop CSS discipline (R-10 <= 1-2 backdrop-filter elements, R-32, R-39)
+    assert ":focus-visible" in css
+    assert "cursor: pointer" in css
+    assert "prefers-reduced-motion" in css
+    backdrop_matches = re.findall(r"(?<!-)\bbackdrop-filter\s*:", css)
+    assert len(backdrop_matches) <= 2
+
+    # Low-power GPU, bridge API, all 6 state clips, Escape handling, resilient fallback
+    assert '"low-power"' in js or "'low-power'" in js
+    assert "window.baymaxUI" in js
+    for clip in ("Idle", "Listening", "Looking", "Thinking", "Speaking", "Error"):
+        assert clip in js
+    assert "Escape" in js
+    assert "No health logs recorded yet." in html
+    assert "Loading health history..." in html
+    assert "Loading 3D Baymax..." in html
+
