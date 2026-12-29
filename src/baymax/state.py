@@ -22,6 +22,11 @@ class HealthLogEntry:
     pain_scale: int
 
 
+VALID_GESTURES: frozenset[str] = frozenset(
+    {"wave", "explain", "comfort", "nod", "curious", "calm"}
+)
+
+
 @dataclass(frozen=True)
 class UIEvent:
     state: BaymaxState
@@ -35,6 +40,75 @@ class UIEvent:
     summon: bool = False
     chest_screen: dict[str, object] | None = None
     clear_chest_screen: bool = False
+    gesture: str | None = None
+
+
+def _sanitize_gesture(gesture: str | None) -> str | None:
+    if not isinstance(gesture, str):
+        return None
+    cleaned = gesture.strip().lower()
+    return cleaned if cleaned in VALID_GESTURES else None
+
+
+def sanitize_chest_screen(payload: dict[str, object] | None) -> dict[str, object] | None:
+    """Validate and clamp a chest projection payload so malformed data never reaches WebGL/Canvas."""
+    if not isinstance(payload, dict):
+        return None
+    raw_mode = payload.get("mode")
+    if not isinstance(raw_mode, str):
+        return None
+    mode = raw_mode.strip().lower()
+    if mode in {"scan", "error", "wave"}:
+        return {"mode": mode}
+
+    if mode == "pain_scale":
+        raw_pain = payload.get("pain_scale")
+        if raw_pain is None:
+            return {"mode": "pain_scale", "pain_scale": None}
+        if isinstance(raw_pain, bool):
+            return None
+        try:
+            pain_float = float(raw_pain)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(pain_float):
+            return None
+        return {"mode": "pain_scale", "pain_scale": max(0, min(10, int(pain_float)))}
+
+    if mode == "bmi":
+        raw_bmi = payload.get("bmi")
+        if isinstance(raw_bmi, bool):
+            return None
+        try:
+            bmi_val = float(raw_bmi)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(bmi_val) or bmi_val <= 0:
+            return None
+        unit = str(payload.get("unit") or "kg/m^2").strip()[:24] or "kg/m^2"
+        return {"mode": "bmi", "bmi": round(bmi_val, 2), "unit": unit}
+
+    if mode == "summary":
+        title = str(payload.get("title") or "").strip()[:48]
+        raw_points = payload.get("points")
+        points: list[str] = []
+        if isinstance(raw_points, str):
+            parts = [p.strip() for p in raw_points.replace("\n", "|").split("|")]
+        elif isinstance(raw_points, (list, tuple)):
+            parts = [str(p).strip() for p in raw_points]
+        else:
+            parts = []
+        for item in parts:
+            cleaned = item.lstrip("-*• ").strip()[:64]
+            if cleaned:
+                points.append(cleaned)
+            if len(points) >= 3:
+                break
+        if not title and not points:
+            return None
+        return {"mode": "summary", "title": title or "Summary", "points": points}
+
+    return None
 
 
 def extract_chest_screen_from_tool_result(
@@ -137,6 +211,7 @@ class OverlayController:
         self.health_logs: tuple[HealthLogEntry, ...] = ()
         self.health_logs_error: str | None = None
         self.chest_screen: dict[str, object] | None = None
+        self.gesture: str | None = None
         self.hide_deadline: float | None = None
         self.shutdown_requested: bool = False
 
@@ -153,6 +228,7 @@ class OverlayController:
         self.health_panel_open = False
         self.health_logs_loading = False
         self.chest_screen = None
+        self.gesture = None
         self.hide_deadline = None
         self.visible = False
 
@@ -180,6 +256,7 @@ class OverlayController:
             ],
             "health_logs_error": self.health_logs_error,
             "chest_screen": dict(self.chest_screen) if self.chest_screen is not None else None,
+            "gesture": self.gesture,
             "shutdown_requested": self.shutdown_requested,
         }
 
@@ -204,7 +281,16 @@ class OverlayController:
         ):
             self.chest_screen = None
         elif event.chest_screen is not None and not self.suppressed:
-            self.chest_screen = dict(event.chest_screen)
+            sanitized = sanitize_chest_screen(event.chest_screen)
+            if sanitized is not None:
+                self.chest_screen = sanitized
+
+        if event.state in {BaymaxState.IDLE, BaymaxState.LISTENING, BaymaxState.ERROR} or self.suppressed:
+            self.gesture = None
+        elif event.state is BaymaxState.SPEAKING:
+            self.gesture = _sanitize_gesture(event.gesture)
+        elif event.gesture is not None:
+            self.gesture = _sanitize_gesture(event.gesture)
 
         if event.close_health_logs:
             self.health_panel_open = False
@@ -281,6 +367,7 @@ class OverlayController:
             self.current_state = BaymaxState.IDLE
             self.subtitle = ""
             self.chest_screen = None
+            self.gesture = None
         if self.suppressed:
             self.visible = False
         else:

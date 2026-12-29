@@ -349,5 +349,66 @@ def test_chest_screen_rejects_non_finite_and_bool_and_clears_on_suppressed_or_er
     assert ctrl.to_snapshot()["chest_screen"] is None
 
 
+def test_gesture_and_summary_chest_screen_sanitization_and_lifecycle():
+    from baymax.state import sanitize_chest_screen
+
+    assert sanitize_chest_screen(
+        {
+            "mode": "summary",
+            "title": "Penyebab Pusing Kurang Tidur",
+            "points": ["Kelelahan saraf", "Dehidrasi ringan", "Periksa ke dokter bila berlanjut"],
+        }
+    ) == {
+        "mode": "summary",
+        "title": "Penyebab Pusing Kurang Tidur",
+        "points": ["Kelelahan saraf", "Dehidrasi ringan", "Periksa ke dokter bila berlanjut"],
+    }
+    assert sanitize_chest_screen({"mode": "summary", "title": "", "points": []}) is None
+    assert sanitize_chest_screen({"mode": "bogus_mode"}) is None
+    assert sanitize_chest_screen({"mode": "pain_scale", "pain_scale": True}) is None
+    assert sanitize_chest_screen({"mode": "pain_scale", "pain_scale": float("nan")}) is None
+    assert sanitize_chest_screen({"mode": "pain_scale", "pain_scale": None}) == {
+        "mode": "pain_scale",
+        "pain_scale": None,
+    }
+    long_summary = sanitize_chest_screen(
+        {
+            "mode": "summary",
+            "title": "A" * 80,
+            "points": ["B" * 90, "C", "D", "E-dropped"],
+        }
+    )
+    assert long_summary is not None
+    assert len(long_summary["title"]) <= 48
+    assert len(long_summary["points"]) == 3
+    assert len(long_summary["points"][0]) <= 64
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    assert ctrl.to_snapshot()["gesture"] is None
+
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, subtitle="Halo!", gesture="wave"))
+    ctrl.drain(now=1.0)
+    assert ctrl.to_snapshot()["gesture"] == "wave"
+
+    # Invalid gesture is ignored cleanly.
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, subtitle="Halo!", gesture="moonwalk"))
+    ctrl.drain(now=2.0)
+    assert ctrl.to_snapshot()["gesture"] is None
+
+    # Returning to IDLE, LISTENING, ERROR, or minimize clears gesture.
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, subtitle="Explaining", gesture="explain"))
+    ctrl.drain(now=3.0)
+    assert ctrl.to_snapshot()["gesture"] == "explain"
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=4.0)
+    assert ctrl.to_snapshot()["gesture"] is None
+
+    # Suppressed controller must not leak gesture into next turn.
+    ctrl.request_minimize(now=5.0)
+    ctrl.emit(UIEvent(BaymaxState.SPEAKING, subtitle="Hidden", gesture="comfort"))
+    ctrl.drain(now=6.0)
+    assert ctrl.to_snapshot()["gesture"] is None
+
+
 
 

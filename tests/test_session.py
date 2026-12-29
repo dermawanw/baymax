@@ -1,0 +1,189 @@
+import json
+import threading
+from baymax.brain import ToolResultWithImages
+from baymax.session import BaymaxSession
+from baymax.state import BaymaxState, OverlayController
+from baymax.vision import VisionError
+
+
+def test_session_agentic_inspect_camera_and_summary_screen_and_gesture():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    events = []
+    orig_emit = ctrl.emit
+
+    def record_emit(ev):
+        events.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = record_emit
+
+    captured_cameras = []
+
+    def fake_capture(cam_idx: int) -> bytes:
+        captured_cameras.append(cam_idx)
+        return b"\xff\xd8live-frame"
+
+    def fake_turn(
+        history,
+        user_text,
+        *,
+        images=None,
+        system_prompt="",
+        extra_tools=None,
+        on_tool_call=None,
+        on_tool_result=None,
+        on_gesture=None,
+    ):
+        assert extra_tools is not None
+        cam_out = extra_tools["inspect_camera"](reason="check redness on hand")
+        assert isinstance(cam_out, ToolResultWithImages)
+        assert cam_out.images == (b"\xff\xd8live-frame",)
+
+        screen_out = extra_tools["show_chest_screen"](
+            mode="summary",
+            title="Langkah Awal",
+            points="Kompres dingin|Hindari menggaruk|Periksa ke dokter",
+        )
+        assert "summary" in screen_out
+
+        if on_gesture:
+            on_gesture("explain")
+        return "Terlihat kemerahan ringan. Kompres dingin dan konsultasikan ke dokter bila memburuk."
+
+    spoken = []
+    session = BaymaxSession(
+        controller=ctrl,
+        camera_index=1,
+        vision_enabled=True,
+        turn_fn=fake_turn,
+        capture_fn=fake_capture,
+    )
+    outcome = session.run_user_turn("Coba cek tangan saya yang merah", speak_fn=spoken.append)
+
+    assert captured_cameras == [1]
+    assert outcome.gesture == "explain"
+    assert outcome.pending_action is None
+    assert "konsultasikan ke dokter" in outcome.reply
+    assert spoken == [outcome.reply]
+    assert any(
+        ev.state is BaymaxState.LOOKING and ev.chest_screen == {"mode": "scan"}
+        for ev in events
+    )
+    speaking_events = [ev for ev in events if ev.state is BaymaxState.SPEAKING]
+    assert len(speaking_events) == 1
+    assert speaking_events[0].gesture == "explain"
+    assert speaking_events[0].subtitle == outcome.reply
+    assert speaking_events[0].chest_screen == {
+        "mode": "summary",
+        "title": "Langkah Awal",
+        "points": ["Kompres dingin", "Hindari menggaruk", "Periksa ke dokter"],
+    }
+    assert events[-1].state is BaymaxState.IDLE
+
+
+def test_session_handles_camera_disabled_or_error_and_control_baymax_actions():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    events = []
+    orig_emit = ctrl.emit
+
+    def record_emit(ev):
+        events.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = record_emit
+
+    # 1. Camera error returns graceful text to LLM without crashing
+    def fail_camera(_cam_idx: int) -> bytes:
+        raise VisionError("camera unplugged")
+
+    def fake_turn_cam_error(history, user_text, *, extra_tools=None, on_gesture=None, **kwargs):
+        res = extra_tools["inspect_camera"](reason="check skin")
+        assert isinstance(res, str) and "camera" in res.lower()
+        if on_gesture:
+            on_gesture("comfort")
+        return "Maaf, kamera sedang tidak bisa diakses. Silakan periksa ke dokter jika khawatir."
+
+    session = BaymaxSession(
+        controller=ctrl,
+        vision_enabled=True,
+        turn_fn=fake_turn_cam_error,
+        capture_fn=fail_camera,
+    )
+    out1 = session.run_user_turn("Lihat tangan saya")
+    assert out1.gesture == "comfort"
+    assert "kamera" in out1.reply.lower()
+
+    # 2. Vision disabled also returns clear message without calling capture_fn
+    called = []
+    session_novis = BaymaxSession(
+        controller=ctrl,
+        vision_enabled=False,
+        turn_fn=lambda h, t, *, extra_tools=None, **kw: (
+            extra_tools["inspect_camera"](reason="check") and "Kamera nonaktif."
+        ),
+        capture_fn=lambda idx: called.append(idx) or b"",
+    )
+    out2 = session_novis.run_user_turn("Lihat ini")
+    assert called == []
+    assert "nonaktif" in out2.reply.lower()
+
+    # 3. control_baymax("close_health_panel") closes immediately; minimize/shutdown execute after reply
+    ctrl.emit(UIEvent_health_open := _make_health_event())
+    assert ctrl.health_panel_open is True
+
+    def fake_turn_controls(history, user_text, *, extra_tools=None, on_gesture=None, **kwargs):
+        extra_tools["control_baymax"](action="close_health_panel")
+        extra_tools["control_baymax"](action="minimize")
+        if on_gesture:
+            on_gesture("nod")
+        return "Baik, saya sembunyi di background."
+
+    spoken = []
+    session_ctrl = BaymaxSession(controller=ctrl, turn_fn=fake_turn_controls)
+    out3 = session_ctrl.run_user_turn("Tutup riwayat lalu sembunyi dulu", speak_fn=spoken.append)
+    assert out3.pending_action == "minimize"
+    assert any(ev.close_health_logs for ev in events)
+    assert spoken == ["Baik, saya sembunyi di background."]
+    assert any(ev.minimize_window for ev in events)
+    speak_idx = max(i for i, ev in enumerate(events) if ev.state is BaymaxState.SPEAKING)
+    min_idx = max(i for i, ev in enumerate(events) if ev.minimize_window)
+    assert min_idx > speak_idx
+
+
+def _make_health_event():
+    from baymax.state import HealthLogEntry, UIEvent
+
+    return UIEvent(
+        BaymaxState.THINKING,
+        health_logs=(HealthLogEntry("2026-12-29T10:00:00+00:00", "Pusing", 3),),
+    )
+
+
+def test_session_serializes_turns_and_ignores_blank_messages():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    calls = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_turn(history, user_text, **kwargs):
+        calls.append(user_text)
+        entered.set()
+        release.wait(timeout=2.0)
+        return "Selesai."
+
+    session = BaymaxSession(controller=ctrl, turn_fn=slow_turn)
+    blank = session.run_user_turn("   ")
+    assert blank.reply == ""
+    assert calls == []
+    assert session.is_busy is False
+
+    worker = threading.Thread(target=session.run_user_turn, args=("Halo",))
+    worker.start()
+    assert entered.wait(timeout=1.0)
+    assert session.is_busy is True
+    release.set()
+    worker.join(timeout=2.0)
+    assert session.is_busy is False
+    assert calls == ["Halo"]

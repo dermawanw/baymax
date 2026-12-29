@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+import inspect
+import json
+import re
+import threading
+from typing import Any
+from baymax.brain import SYSTEM_PROMPT, ToolResultWithImages, run_turn
+from baymax.state import (
+    BaymaxState,
+    OverlayController,
+    UIEvent,
+    extract_chest_screen_from_tool_result,
+    parse_health_logs_tool_result,
+    sanitize_chest_screen,
+)
+from baymax.vision import VisionError, capture_webcam_bytes
+
+_VALID_WINDOW_ACTIONS = frozenset({"minimize", "close_health_panel", "shutdown"})
+
+
+@dataclass(frozen=True)
+class TurnOutcome:
+    """Result of one conversational turn executed through BaymaxSession."""
+
+    reply: str
+    gesture: str | None = None
+    pending_action: str | None = None
+    chest_screen: dict[str, object] | None = None
+
+
+def _clean_for_tts(text: str) -> str:
+    cleaned = re.sub(r"[*_`#]+", "", text)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _supports_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == kwarg:
+            return True
+    return False
+
+
+class BaymaxSession:
+    """Thread-safe shared agentic brain session connecting voice, vision, and the 3D window."""
+
+    def __init__(
+        self,
+        *,
+        controller: OverlayController | None = None,
+        system_prompt: str = SYSTEM_PROMPT,
+        vision_enabled: bool = True,
+        camera_index: int = 0,
+        turn_fn: Callable[..., str] = run_turn,
+        capture_fn: Callable[[int], bytes] = capture_webcam_bytes,
+        allow_window_control: bool = True,
+        history: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.controller = controller
+        self.system_prompt = system_prompt
+        self.vision_enabled = bool(vision_enabled)
+        self.camera_index = int(camera_index)
+        self.turn_fn = turn_fn
+        self.capture_fn = capture_fn
+        self.allow_window_control = bool(allow_window_control)
+        self.history: list[dict[str, Any]] = history if history is not None else []
+
+        self._lock = threading.Lock()
+        self._busy = False
+
+    @property
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def _emit(self, event: UIEvent) -> None:
+        if self.controller is not None:
+            self.controller.emit(event)
+
+    def run_user_turn(
+        self,
+        user_text: str,
+        *,
+        images: Sequence[bytes] | None = None,
+        speak_fn: Callable[[str], None] | None = None,
+        fallback_pain_scale_fn: Callable[[str], bool] | None = None,
+        auto_idle: bool = True,
+    ) -> TurnOutcome:
+        cleaned_input = (user_text or "").strip()
+        if not cleaned_input:
+            return TurnOutcome(reply="")
+
+        with self._lock:
+            self._busy = True
+            try:
+                return self._run_turn_locked(
+                    cleaned_input,
+                    images=images,
+                    speak_fn=speak_fn,
+                    fallback_pain_scale_fn=fallback_pain_scale_fn,
+                    auto_idle=auto_idle,
+                )
+            finally:
+                self._busy = False
+
+    def _run_turn_locked(
+        self,
+        user_text: str,
+        *,
+        images: Sequence[bytes] | None,
+        speak_fn: Callable[[str], None] | None,
+        fallback_pain_scale_fn: Callable[[str], bool] | None,
+        auto_idle: bool,
+    ) -> TurnOutcome:
+        active_screen: list[dict[str, object] | None] = [None]
+        active_gesture: list[str | None] = [None]
+        pending_action: list[str | None] = [None]
+        screen_explicitly_set = [False]
+
+        def inspect_camera(reason: str = "") -> ToolResultWithImages | str:
+            """Capture a live webcam snapshot right now when the user asks Baymax to look at or visually inspect something."""
+            if not self.vision_enabled:
+                return "Camera vision is currently disabled by user settings."
+            self._emit(
+                UIEvent(
+                    BaymaxState.LOOKING,
+                    subtitle="Looking...",
+                    chest_screen={"mode": "scan"},
+                )
+            )
+            try:
+                jpeg_bytes = self.capture_fn(self.camera_index)
+            except VisionError as exc:
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Thinking",
+                        clear_chest_screen=True,
+                    )
+                )
+                return f"Unable to access camera right now: {exc}"
+
+            self._emit(
+                UIEvent(
+                    BaymaxState.THINKING,
+                    subtitle="Thinking",
+                    clear_chest_screen=True,
+                )
+            )
+            return ToolResultWithImages(
+                text=f"Camera snapshot captured ({reason or 'visual check'}). Describe objectively without diagnosing.",
+                images=(jpeg_bytes,),
+            )
+
+        def show_chest_screen(
+            mode: str,
+            title: str = "",
+            points: str | list[str] | None = None,
+            pain_scale: int | None = None,
+        ) -> str:
+            """Show or hide a visual projection on Baymax's chest ONLY when helpful: 'pain_scale', 'summary' (up to 3 short points separated by '|'), or 'none'."""
+            normalized_mode = str(mode or "").strip().lower()
+            if normalized_mode in {"none", "off", "clear"}:
+                active_screen[0] = None
+                screen_explicitly_set[0] = True
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Thinking",
+                        clear_chest_screen=True,
+                    )
+                )
+                return json.dumps({"status": "cleared", "mode": "none"})
+
+            candidate: dict[str, object] = {"mode": normalized_mode}
+            if normalized_mode == "pain_scale":
+                if pain_scale is None or (
+                    isinstance(pain_scale, int) and not isinstance(pain_scale, bool) and pain_scale == 0
+                ):
+                    candidate["pain_scale"] = None
+                else:
+                    candidate["pain_scale"] = pain_scale
+            elif normalized_mode == "summary":
+                candidate["title"] = title
+                candidate["points"] = points if points is not None else []
+
+            sanitized = sanitize_chest_screen(candidate)
+            if sanitized is None:
+                return json.dumps({"status": "ignored", "reason": "invalid chest screen payload"})
+
+            active_screen[0] = sanitized
+            screen_explicitly_set[0] = True
+            self._emit(
+                UIEvent(
+                    BaymaxState.THINKING,
+                    subtitle="Thinking",
+                    chest_screen=sanitized,
+                )
+            )
+            return json.dumps({"status": "shown", "screen": sanitized}, ensure_ascii=False)
+
+        def control_baymax(action: str) -> str:
+            """Control the Baymax window when the user asks naturally: 'minimize', 'close_health_panel', or 'shutdown'."""
+            normalized = str(action or "").strip().lower()
+            if normalized not in _VALID_WINDOW_ACTIONS:
+                return json.dumps({"status": "error", "message": f"Unknown action: {action}"})
+            if normalized == "close_health_panel":
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Thinking",
+                        close_health_logs=True,
+                    )
+                )
+                return json.dumps({"status": "closed", "action": "close_health_panel"})
+            pending_action[0] = normalized
+            return json.dumps({"status": "scheduled", "action": normalized})
+
+        def _on_tool_call(fn_name: str, _tool_args: dict[str, Any]) -> None:
+            if fn_name == "get_recent_health_logs":
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Loading health history...",
+                        health_logs_loading=True,
+                    )
+                )
+
+        def _on_tool_result(fn_name: str, _tool_args: dict[str, Any], result: str) -> None:
+            if fn_name == "get_recent_health_logs":
+                entries, error = parse_health_logs_tool_result(result)
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Thinking",
+                        health_logs=entries if error is None else None,
+                        health_logs_error=error,
+                    )
+                )
+                return
+            screen = extract_chest_screen_from_tool_result(fn_name, result)
+            if screen is not None:
+                active_screen[0] = screen
+                screen_explicitly_set[0] = True
+                self._emit(
+                    UIEvent(
+                        BaymaxState.THINKING,
+                        subtitle="Thinking",
+                        chest_screen=screen,
+                    )
+                )
+
+        def _on_gesture(gesture: str | None) -> None:
+            active_gesture[0] = gesture
+
+        extra_tools: dict[str, Callable[..., Any]] = {
+            "inspect_camera": inspect_camera,
+            "show_chest_screen": show_chest_screen,
+        }
+        if self.controller is not None and self.allow_window_control:
+            extra_tools["control_baymax"] = control_baymax
+
+        self._emit(
+            UIEvent(
+                BaymaxState.THINKING,
+                subtitle="Thinking",
+                clear_chest_screen=True,
+            )
+        )
+
+        turn_kwargs: dict[str, Any] = {
+            "images": images,
+            "system_prompt": self.system_prompt,
+            "on_tool_call": _on_tool_call if self.controller is not None else None,
+            "on_tool_result": _on_tool_result if self.controller is not None else None,
+        }
+        if _supports_kwarg(self.turn_fn, "extra_tools"):
+            turn_kwargs["extra_tools"] = extra_tools
+        if _supports_kwarg(self.turn_fn, "on_gesture"):
+            turn_kwargs["on_gesture"] = _on_gesture
+
+        reply = self.turn_fn(self.history, user_text, **turn_kwargs)
+        cleaned_reply = (reply or "").strip()
+
+        if (
+            not screen_explicitly_set[0]
+            and active_screen[0] is None
+            and fallback_pain_scale_fn is not None
+            and cleaned_reply
+            and fallback_pain_scale_fn(cleaned_reply)
+        ):
+            active_screen[0] = {"mode": "pain_scale", "pain_scale": None}
+
+        if cleaned_reply:
+            self._emit(
+                UIEvent(
+                    BaymaxState.SPEAKING,
+                    subtitle=cleaned_reply,
+                    chest_screen=active_screen[0],
+                    gesture=active_gesture[0],
+                )
+            )
+            if speak_fn is not None:
+                spoken = _clean_for_tts(cleaned_reply)
+                if spoken:
+                    speak_fn(spoken)
+
+        if pending_action[0] == "minimize":
+            self._emit(UIEvent(BaymaxState.IDLE, minimize_window=True))
+        elif pending_action[0] == "shutdown":
+            self._emit(UIEvent(BaymaxState.IDLE, shutdown=True))
+        elif auto_idle:
+            self._emit(UIEvent(BaymaxState.IDLE, subtitle=cleaned_reply))
+
+        return TurnOutcome(
+            reply=cleaned_reply,
+            gesture=active_gesture[0],
+            pending_action=pending_action[0],
+            chest_screen=active_screen[0],
+        )
