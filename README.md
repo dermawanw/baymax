@@ -13,9 +13,9 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
     - `log_health_note(note, pain_scale)` -> appends to local `data/health_log.jsonl`
     - `get_recent_health_logs(limit)`
 - **Phase 2A - Voice Pipeline (`faster-whisper` + `pocket-tts`)**
-  - Speech-to-Text (`src/baymax/stt.py`): `faster-whisper` (`base.en`, `int8` on CPU) with domain `initial_prompt`.
+  - Speech-to-Text (`src/baymax/stt.py`): multilingual `faster-whisper` (`small`, `int8` on CPU, `language=None` auto-detect Indonesian & English) with bilingual `initial_prompt`.
   - Text-to-Speech (`src/baymax/tts.py`): `pocket-tts` (`temp=0.9`, `truncate=True`) voice cloning from a local reference clip.
-  - Spoken response loop (`src/baymax/voice.py`): sends transcripts to `brain.run_turn` with spoken-English prompt rules, strips Markdown (`clean_for_speech`), and plays audio back.
+  - Spoken response loop (`src/baymax/voice.py`): sends transcripts to the shared agentic `BaymaxSession`, strips Markdown (`clean_for_speech`), and plays audio back.
 - **Phase 2B - Hands-Free Mode (`baymax-voice`)**
   - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).
   - Wake Word (`src/baymax/wake.py`): CPU `openwakeword` listener (auto-uses local `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`; `--threshold 0.45`, `patience=2`, post-turn `1.0s` cooldown) with support for custom `.onnx` wake models.
@@ -26,12 +26,11 @@ Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`),
 - **Phase 3B - 2D Floating Edge Overlay (`--ui --ui-mode 2d`)**
   - Decoupled State Layer (`src/baymax/state.py`): pure-Python `BaymaxState` (`IDLE`, `LISTENING`, `LOOKING`, `THINKING`, `SPEAKING`, `ERROR`) and thread-safe `OverlayController`.
   - Lightweight `tkinter` borderless edge badge (`src/baymax/ui.py`) with 64-bit Win32 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` and paginated Health History card.
-- **Phase 4 - 3D Baymax Separate Window, Finger/Sway Animations, & Backlit Chest Screen (`--ui`, default `--ui-mode 3d`)**
-  - Blender 5.2 Rigged 3D Asset (`scripts/build_baymax_blender.py`, `assets/baymax.blend`, `src/baymax/web/assets/baymax.glb`): full-body clinical-vinyl 3D Baymax with articulated 8-finger hand rig, left-right body sway across 6 seamless state clips (`Idle`, `Listening`, `Looking`, `Thinking`, `Speaking`, `Error`), and a torso-skinned curved UV screen (`ChestScreen_Mesh`).
-  - Backlit Internal Chest Projection: soft-feathered warm-white projection glowing through Baymax's curved chest for Body Scan (`LOOKING`/`THINKING`), the 1-to-10 expressive face Pain Scale (`log_health_note` or pain-rating prompts), real BMI readouts (`calculate_bmi`), voice wave (`LISTENING`), and error status.
-  - Native Separate Desktop Window (`src/baymax/ui3d.py`): `pywebview` (Windows Edge WebView2) serving a 100% offline Three.js PBR studio and clinical-vinyl HUD (`src/baymax/web/`) over a loopback-only `127.0.0.1` static asset server.
-  - Fullscreen on Summon, Background While Minimized: starts minimized in the Windows taskbar by default (keeping the wake-word loop alive while pausing WebGL rendering at 0% GPU), rises full screen when summoned or clicked in the taskbar, and auto-minimizes back after `--hide-delay` seconds once returning to `IDLE` (staying open while Health History is open).
-  - Accessible HUD & Controls: native `Pause animation`, `Minimize`, `Quit`, paginated Health History drawer (`Loading`/`Empty`/`Error`, 4 entries/page), two-step `Escape` (closes Health History first, minimizes second), `prefers-reduced-motion` support, and voice minimize phrases.
+- **Phase 4 & 5 - Context-Driven 3D Baymax Window, Dynamic Gestures, Contextual Chest Screen & Inline Bilingual Chat (`--ui`, default `--ui-mode 3d`, or interactive `python -m baymax.ui3d`)**
+  - Blender 5.2 Rigged 3D Asset (`scripts/build_baymax_blender.py`, `assets/baymax.blend`, `src/baymax/web/assets/baymax.glb`): full-body clinical-vinyl 3D Baymax with articulated 8-finger hand rig, grounded left-right body sway (0.00 mm foot slide), 6 state clips (`Idle`, `Listening`, `Looking`, `Thinking`, `Speaking`, `Error`), 5 conversational gesture clips (`Gesture_Wave`, `Gesture_Explain`, `Gesture_Comfort`, `Gesture_Nod`, `Gesture_Curious`), and a torso-skinned curved UV screen (`ChestScreen_Mesh`).
+  - Context-Driven Brain & Shared Session (`src/baymax/brain.py`, `src/baymax/session.py`): answers free-form Indonesian and English questions honestly without hallucinating facts or unknown drug dosages, always recommends consulting a doctor/pharmacist/medical professional for health topics, selects a matching body gesture per reply (playing one-shot `Gesture_Wave`/`Gesture_Nod` once instead of looping), and invokes contextual tools (`inspect_camera`, `show_chest_screen`, `control_baymax`) alongside `calculate_bmi`, `log_health_note`, and `get_recent_health_logs`.
+  - Contextual Backlit Chest Projection: stays clean pure-white vinyl by default during `IDLE`, `LISTENING`, `THINKING`, and ordinary chat, lighting up only when relevant (`scan` during active camera capture, sequential 1-to-10 `pain_scale`, real `bmi`, concise `summary` cards, or device `error`).
+  - Native Separate Desktop Window & Inline Chat (`src/baymax/ui3d.py`): `pywebview` (Windows Edge WebView2) serving a 100% offline Three.js PBR studio and clinical-vinyl HUD (`src/baymax/web/`) over loopback `127.0.0.1`, featuring an accessible inline "Ask Baymax" text input bar alongside voice controls, full readable reply display, paginated Health History drawer, `Pause animation`, `Minimize`, `Quit`, and 0% GPU rendering when minimized.
 
 ## Prerequisites
 
@@ -96,7 +95,8 @@ uv run python -m baymax.tts
 uv run python -m baymax.vision --file path/to/image.jpg
 uv run python -m baymax.vision --camera 0
 uv run python -m baymax.ui --demo
-uv run python -m baymax.ui3d --demo --stay-open
+uv run python -m baymax.ui3d                     # Interactive 3D Baymax window with live bilingual chat
+uv run python -m baymax.ui3d --demo --stay-open  # Non-interactive demo of all gestures and chest screens
 ```
 
 Regenerate `assets/baymax.blend` and `src/baymax/web/assets/baymax.glb` from Blender:
@@ -127,9 +127,10 @@ assets/
 scripts/
 └── build_baymax_blender.py       # Reproducible Blender bpy build & GLB export script
 src/baymax/
-├── brain.py                      # Ollama chat loop + tool dispatch/hooks + per-turn vision images
+├── brain.py                      # Ollama chat loop + honesty/safety prompt + gesture parser + tool dispatch
 ├── cli.py                        # Text CLI with /image, /look, and /think commands
-├── state.py                      # Pure-Python Baymax state machine & health log event parser
+├── session.py                    # Shared thread-safe agentic session (camera, chest screen, window tools)
+├── state.py                      # Pure-Python Baymax state machine, gesture channel & chest sanitizer
 ├── tools.py                      # Deterministic BMI & local JSONL health log tools
 ├── ui.py                         # Legacy 2D borderless Tkinter Baymax edge overlay (--ui-mode 2d)
 ├── ui3d.py                       # Native pywebview 3D window host & loopback offline asset server
