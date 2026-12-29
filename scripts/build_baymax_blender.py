@@ -1,4 +1,4 @@
-"""Build, rig, animate, and export the full-body 3D Baymax asset in Blender 5.2.1 LTS.
+"""Build, rig, animate, and export a Big Hero 6 reference-faithful 3D Baymax in Blender 5.2.1 LTS.
 
 Outputs:
   - assets/baymax.blend
@@ -44,14 +44,12 @@ def create_materials() -> dict[str, bpy.types.Material]:
         name: str,
         color: tuple[float, float, float, float],
         *,
-        roughness: float = 0.35,
+        roughness: float = 0.28,
         metallic: float = 0.0,
         coat_weight: float = 0.0,
-        coat_roughness: float = 0.3,
+        coat_roughness: float = 0.22,
         sheen_weight: float = 0.0,
         subsurface_weight: float = 0.0,
-        emission: tuple[float, float, float, float] | None = None,
-        emission_strength: float = 0.0,
     ) -> bpy.types.Material:
         mat = bpy.data.materials.new(name=name)
         if not mat.use_nodes:
@@ -68,43 +66,40 @@ def create_materials() -> dict[str, bpy.types.Material]:
             bsdf.inputs["Sheen Weight"].default_value = sheen_weight
         if "Subsurface Weight" in bsdf.inputs:
             bsdf.inputs["Subsurface Weight"].default_value = subsurface_weight
-        if emission is not None and "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = emission
-            bsdf.inputs["Emission Strength"].default_value = emission_strength
         return mat
 
     return {
-        # Soft satin clinical-vinyl white
+        # Bright smooth inflatable vinyl white with subtle satin coat (Big Hero 6 vinyl look)
         "vinyl": make_mat(
             "Vinyl_White",
-            (0.92, 0.94, 0.965, 1.0),
-            roughness=0.33,
-            coat_weight=0.22,
-            coat_roughness=0.28,
-            sheen_weight=0.14,
-            subsurface_weight=0.05,
-        ),
-        # Glossy obsidian dark eyes
-        "eye": make_mat(
-            "Eye_Obsidian",
-            (0.012, 0.014, 0.018, 1.0),
-            roughness=0.10,
-            coat_weight=0.45,
-            coat_roughness=0.08,
-        ),
-        # Subtle recessed seam and chest port ring
-        "seam": make_mat(
-            "Seam_Grey",
-            (0.66, 0.70, 0.76, 1.0),
-            roughness=0.48,
-        ),
-        # Deliberate Baymax Coral-Red chest access-port accent (#D9383A)
-        "coral": make_mat(
-            "Port_Coral",
-            (0.70, 0.045, 0.050, 1.0),
+            (0.955, 0.962, 0.975, 1.0),
             roughness=0.28,
-            emission=(0.75, 0.06, 0.07, 1.0),
-            emission_strength=0.12,
+            coat_weight=0.30,
+            coat_roughness=0.22,
+            sheen_weight=0.10,
+            subsurface_weight=0.04,
+        ),
+        # Subtle warm-grey reinforced vinyl accent patches (elbows, hips, toe caps)
+        "patch": make_mat(
+            "Vinyl_Patch",
+            (0.79, 0.765, 0.775, 1.0),
+            roughness=0.38,
+            coat_weight=0.12,
+            coat_roughness=0.32,
+        ),
+        # Deep velvety matte-satin black eyes and connecting bridge
+        "eye": make_mat(
+            "Eye_Black",
+            (0.008, 0.009, 0.011, 1.0),
+            roughness=0.22,
+            coat_weight=0.18,
+            coat_roughness=0.18,
+        ),
+        # Fine crisp vinyl seam lines & chest access-port outline
+        "seam": make_mat(
+            "Seam_Line",
+            (0.62, 0.65, 0.70, 1.0),
+            roughness=0.52,
         ),
     }
 
@@ -112,7 +107,6 @@ def create_materials() -> dict[str, bpy.types.Material]:
 def _catmull_rom_sample(
     points: list[tuple[float, ...]], samples_per_seg: int = 4
 ) -> list[tuple[float, ...]]:
-    """Oversample a control profile smoothly with Catmull-Rom interpolation."""
     n = len(points)
     dims = len(points[0])
     out: list[tuple[float, ...]] = []
@@ -139,7 +133,11 @@ def _catmull_rom_sample(
     return out
 
 
-def _new_mesh_obj(name: str, bm: bmesh.types.BMesh, mat: bpy.types.Material) -> bpy.types.Object:
+def _new_mesh_obj(
+    name: str,
+    bm: bmesh.types.BMesh,
+    mats: list[bpy.types.Material],
+) -> bpy.types.Object:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
@@ -148,55 +146,9 @@ def _new_mesh_obj(name: str, bm: bmesh.types.BMesh, mat: bpy.types.Material) -> 
         poly.use_smooth = True
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
-    obj.data.materials.append(mat)
+    for mat in mats:
+        obj.data.materials.append(mat)
     return obj
-
-
-def _create_lathe_object(
-    name: str,
-    profile: list[tuple[float, float, float, float]],
-    segments: int,
-    mat: bpy.types.Material,
-    *,
-    cap_bottom: bool = True,
-    cap_top: bool = True,
-) -> bpy.types.Object:
-    """Create a smooth lofted mesh from (z, rx, ry, y_offset) rings."""
-    bm = bmesh.new()
-    rings: list[list[bmesh.types.BMVert]] = []
-    for z, rx, ry, y_off in profile:
-        ring = []
-        for i in range(segments):
-            angle = (2.0 * math.pi * i) / segments
-            x = rx * math.cos(angle)
-            y = y_off + ry * math.sin(angle)
-            ring.append(bm.verts.new((x, y, z)))
-        rings.append(ring)
-
-    for r_idx in range(len(rings) - 1):
-        r0 = rings[r_idx]
-        r1 = rings[r_idx + 1]
-        for i in range(segments):
-            j = (i + 1) % segments
-            bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
-
-    if cap_bottom:
-        z0, _, _, y0 = profile[0]
-        c_bot = bm.verts.new((0.0, y0, z0 - 0.01))
-        r0 = rings[0]
-        for i in range(segments):
-            j = (i + 1) % segments
-            bm.faces.new((r0[j], r0[i], c_bot))
-
-    if cap_top:
-        z1, _, _, y1 = profile[-1]
-        c_top = bm.verts.new((0.0, y1, z1 + 0.01))
-        r1 = rings[-1]
-        for i in range(segments):
-            j = (i + 1) % segments
-            bm.faces.new((r1[i], r1[j], c_top))
-
-    return _new_mesh_obj(name, bm, mat)
 
 
 def _create_ellipsoid(
@@ -205,8 +157,8 @@ def _create_ellipsoid(
     radii: tuple[float, float, float],
     mat: bpy.types.Material,
     *,
-    u_segs: int = 28,
-    v_segs: int = 18,
+    u_segs: int = 24,
+    v_segs: int = 16,
     rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> bpy.types.Object:
     bm = bmesh.new()
@@ -215,29 +167,34 @@ def _create_ellipsoid(
     rot_mat = Euler(rot_euler, "XYZ").to_matrix().to_4x4()
     trans_mat = Matrix.Translation(Vector(center))
     bmesh.ops.transform(bm, matrix=trans_mat @ rot_mat @ scale_mat, verts=bm.verts)
-    return _new_mesh_obj(name, bm, mat)
+    return _new_mesh_obj(name, bm, [mat])
 
 
 def _create_spline_tube(
     name: str,
-    control_pts: list[tuple[float, float, float, float]],
-    mat: bpy.types.Material,
+    control_pts: list[tuple[float, float, float, float, float]],
+    mats: list[bpy.types.Material],
     *,
-    segments: int = 24,
+    segments: int = 28,
     samples_per_seg: int = 4,
     cap_start: bool = True,
     cap_end: bool = True,
+    face_mat_fn=None,
 ) -> bpy.types.Object:
-    """Create a smooth continuous inflatable tube along (x, y, z, radius) control points."""
+    """Create a smooth inflatable tube along (x, y, z, rx, ry) control points.
+
+    rx is radial extent along local normal, ry is along local binormal.
+    """
     pts = _catmull_rom_sample(control_pts, samples_per_seg=samples_per_seg)
     centers = [Vector((p[0], p[1], p[2])) for p in pts]
-    radii = [max(0.005, p[3]) for p in pts]
+    radii_a = [max(0.005, p[3]) for p in pts]
+    radii_b = [max(0.005, p[4]) for p in pts]
 
     bm = bmesh.new()
     ring_verts: list[list[bmesh.types.BMVert]] = []
 
-    # Parallel transport frame so rings never twist along the limb
     t0 = (centers[1] - centers[0]).normalized()
+    # Keep normal pointing roughly toward +Y (front/back) and binormal roughly outward along X
     ref = Vector((0.0, 1.0, 0.0)) if abs(t0.y) < 0.9 else Vector((1.0, 0.0, 0.0))
     normal = (ref - t0 * ref.dot(t0)).normalized()
     binormal = t0.cross(normal).normalized()
@@ -254,81 +211,142 @@ def _create_spline_tube(
         b_vec = tan.cross(n_vec).normalized()
         frames.append((tan, n_vec, b_vec))
 
-    # Rounded start hemisphere
     if cap_start:
         tan0, n0, b0 = frames[0]
-        r0 = radii[0]
+        ra0, rb0 = radii_a[0], radii_b[0]
+        r_avg = 0.5 * (ra0 + rb0)
         for c in range(1, 4):
             phi = (math.pi * 0.5) * (c / 4.0)
-            dist = -r0 * math.cos(phi)
-            rad = r0 * math.sin(phi)
+            dist = -r_avg * math.cos(phi)
+            s = math.sin(phi)
             ctr = centers[0] + tan0 * dist
             ring = []
             for i in range(segments):
                 a = 2.0 * math.pi * i / segments
-                pt = ctr + (n0 * math.cos(a) + b0 * math.sin(a)) * rad
+                pt = ctr + n0 * (ra0 * s * math.cos(a)) + b0 * (rb0 * s * math.sin(a))
                 ring.append(bm.verts.new(pt))
             ring_verts.append(ring)
 
-    # Smooth spline body rings
     for idx, ctr in enumerate(centers):
         _, n_vec, b_vec = frames[idx]
-        rad = radii[idx]
+        ra, rb = radii_a[idx], radii_b[idx]
         ring = []
         for i in range(segments):
             a = 2.0 * math.pi * i / segments
-            pt = ctr + (n_vec * math.cos(a) + b_vec * math.sin(a)) * rad
+            pt = ctr + n_vec * (ra * math.cos(a)) + b_vec * (rb * math.sin(a))
             ring.append(bm.verts.new(pt))
         ring_verts.append(ring)
 
-    # Rounded end hemisphere
     if cap_end:
         tan1, n1, b1 = frames[-1]
-        r1 = radii[-1]
+        ra1, rb1 = radii_a[-1], radii_b[-1]
+        r_avg = 0.5 * (ra1 + rb1)
         for c in range(1, 4):
             phi = (math.pi * 0.5) * (1.0 - c / 4.0)
-            dist = r1 * math.cos(phi)
-            rad = r1 * math.sin(phi)
+            dist = r_avg * math.cos(phi)
+            s = math.sin(phi)
             ctr = centers[-1] + tan1 * dist
             ring = []
             for i in range(segments):
                 a = 2.0 * math.pi * i / segments
-                pt = ctr + (n1 * math.cos(a) + b1 * math.sin(a)) * rad
+                pt = ctr + n1 * (ra1 * s * math.cos(a)) + b1 * (rb1 * s * math.sin(a))
                 ring.append(bm.verts.new(pt))
             ring_verts.append(ring)
 
     for idx in range(len(ring_verts) - 1):
-        ra, rb = ring_verts[idx], ring_verts[idx + 1]
+        ra_r, rb_r = ring_verts[idx], ring_verts[idx + 1]
         for i in range(segments):
             j = (i + 1) % segments
-            bm.faces.new((ra[i], ra[j], rb[j], rb[i]))
+            f = bm.faces.new((ra_r[i], ra_r[j], rb_r[j], rb_r[i]))
+            if face_mat_fn is not None:
+                f.material_index = face_mat_fn(f.calc_center_median())
 
     if cap_start:
         tan0 = frames[0][0]
-        pole = bm.verts.new(centers[0] - tan0 * radii[0])
+        pole = bm.verts.new(centers[0] - tan0 * (0.5 * (radii_a[0] + radii_b[0])))
         for i in range(segments):
             j = (i + 1) % segments
-            bm.faces.new((ring_verts[0][j], ring_verts[0][i], pole))
+            f = bm.faces.new((ring_verts[0][j], ring_verts[0][i], pole))
+            if face_mat_fn is not None:
+                f.material_index = face_mat_fn(f.calc_center_median())
+
     if cap_end:
         tan1 = frames[-1][0]
-        pole = bm.verts.new(centers[-1] + tan1 * radii[-1])
+        pole = bm.verts.new(centers[-1] + tan1 * (0.5 * (radii_a[-1] + radii_b[-1])))
         for i in range(segments):
             j = (i + 1) % segments
-            bm.faces.new((ring_verts[-1][i], ring_verts[-1][j], pole))
+            f = bm.faces.new((ring_verts[-1][i], ring_verts[-1][j], pole))
+            if face_mat_fn is not None:
+                f.material_index = face_mat_fn(f.calc_center_median())
 
-    return _new_mesh_obj(name, bm, mat)
+    return _new_mesh_obj(name, bm, mats)
+
+
+def _create_torso(mats: dict[str, bpy.types.Material]) -> tuple[bpy.types.Object, list[tuple[float, float, float, float]]]:
+    """Tall bell/egg-shaped Baymax torso tapering directly up into the head (zero exposed neck)."""
+    # Control profile: (z, rx, ry, y_offset)
+    # Measured against Baymax.webp & 5-angle turnaround:
+    # - Broad low marshmallow belly around z = 0.72..0.92
+    # - Gentle smooth bell taper through mid-torso seam at z = 1.18
+    # - Tall chest sloping smoothly right up into the base of the head at z = 1.66
+    torso_ctrl = [
+        (0.36, 0.14, 0.13, 0.000),
+        (0.41, 0.30, 0.27, -0.008),
+        (0.50, 0.45, 0.40, -0.022),
+        (0.64, 0.54, 0.46, -0.040),
+        (0.80, 0.575, 0.485, -0.048),
+        (0.98, 0.545, 0.455, -0.042),
+        (1.16, 0.490, 0.405, -0.028),
+        (1.34, 0.425, 0.345, -0.014),
+        (1.50, 0.340, 0.275, -0.004),
+        (1.61, 0.235, 0.195, -0.004),
+        (1.67, 0.145, 0.125, -0.008),
+    ]
+    torso_rings = _catmull_rom_sample(torso_ctrl, samples_per_seg=4)
+
+    bm = bmesh.new()
+    segments = 48
+    rings: list[list[bmesh.types.BMVert]] = []
+    for z, rx, ry, y_off in torso_rings:
+        # Subtle recessed horizontal seam line across mid-torso (z ~ 1.175, visible on Baymax.webp)
+        seam_dip = 0.0045 * math.exp(-(((z - 1.175) / 0.009) ** 2))
+        ring = []
+        for i in range(segments):
+            a = 2.0 * math.pi * i / segments
+            x = (rx - seam_dip) * math.cos(a)
+            y = y_off + (ry - seam_dip) * math.sin(a)
+            ring.append(bm.verts.new((x, y, z)))
+        rings.append(ring)
+
+    torso_mats = [mats["vinyl"], mats["patch"], mats["seam"]]
+
+    for r_i in range(len(rings) - 1):
+        r0, r1 = rings[r_i], rings[r_i + 1]
+        for i in range(segments):
+            j = (i + 1) % segments
+            f = bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+            f.material_index = 0
+
+    z0, _, _, y0 = torso_rings[0]
+    c_bot = bm.verts.new((0.0, y0, z0 - 0.01))
+    for i in range(segments):
+        j = (i + 1) % segments
+        f = bm.faces.new((rings[0][j], rings[0][i], c_bot))
+        f.material_index = 0
+
+    z1, _, _, y1 = torso_rings[-1]
+    c_top = bm.verts.new((0.0, y1, z1 + 0.01))
+    for i in range(segments):
+        j = (i + 1) % segments
+        f = bm.faces.new((rings[-1][i], rings[-1][j], c_top))
+        f.material_index = 0
+
+    return _new_mesh_obj("Torso", bm, torso_mats), torso_rings
 
 
 def _sample_torso_surface(
     torso_rings: list[tuple[float, float, float, float]], z_target: float, angle: float
 ) -> tuple[Vector, Vector]:
-    """Interpolate exact surface point and outward normal on the torso lathe."""
-    idx = 0
-    for i in range(len(torso_rings) - 1):
-        if torso_rings[i][0] <= z_target <= torso_rings[i + 1][0]:
-            idx = i
-            break
-
     def eval_ring(z_val: float) -> tuple[float, float, float]:
         for i in range(len(torso_rings) - 1):
             z0, rx0, ry0, y0 = torso_rings[i]
@@ -340,7 +358,7 @@ def _sample_torso_surface(
                     ry0 + (ry1 - ry0) * t,
                     y0 + (y1 - y0) * t,
                 )
-        _, rx, ry, y0 = torso_rings[idx]
+        _, rx, ry, y0 = torso_rings[-1]
         return rx, ry, y0
 
     def pt_at(z_v: float, a_v: float) -> Vector:
@@ -353,7 +371,6 @@ def _sample_torso_surface(
     tan_a = (pt_at(z_target, angle + da) - pt_at(z_target, angle - da)).normalized()
     tan_z = (pt_at(z_target + dz, angle) - pt_at(z_target - dz, angle)).normalized()
     normal = tan_a.cross(tan_z).normalized()
-    # Ensure normal points outward from torso center axis
     if normal.dot(Vector((p.x, p.y, 0.0))) < 0:
         normal = -normal
     return p, normal
@@ -363,12 +380,16 @@ def _create_chest_port(
     torso_rings: list[tuple[float, float, float, float]],
     mats: dict[str, bpy.types.Material],
 ) -> list[tuple[bpy.types.Object, str]]:
-    """Build Baymax's signature flush circular chest access port on his left chest (+X)."""
+    """Build Baymax's signature pure-white circular chest port with stepped hatch seam (bighero6.jpg)."""
     parts: list[tuple[bpy.types.Object, str]] = []
-    # angle = -pi/2 is dead front (-Y); shift slightly toward +X (Baymax's left chest)
-    port_pos, normal = _sample_torso_surface(torso_rings, z_target=1.22, angle=-math.pi * 0.5 + 0.43)
+    # Baymax's left chest (+X), upper chest height matching Baymax.webp & bighero6.jpg
+    port_pos, normal = _sample_torso_surface(torso_rings, z_target=1.415, angle=-math.pi * 0.5 + 0.48)
     rot_quat = Vector((0.0, 0.0, 1.0)).rotation_difference(normal)
     rot_mat = rot_quat.to_matrix().to_4x4()
+
+    # Local basis on the port face plane
+    x_ax = (rot_mat @ Vector((1.0, 0.0, 0.0))).normalized()
+    y_ax = (rot_mat @ Vector((0.0, 1.0, 0.0))).normalized()
 
     def make_disc(name: str, radius: float, depth: float, offset_n: float, mat: bpy.types.Material) -> bpy.types.Object:
         bm = bmesh.new()
@@ -376,133 +397,201 @@ def _create_chest_port(
             bm,
             cap_ends=True,
             cap_tris=False,
-            segments=32,
+            segments=36,
             radius1=radius,
-            radius2=radius * 0.96,
+            radius2=radius * 0.97,
             depth=depth,
         )
         m = Matrix.Translation(port_pos + normal * offset_n) @ rot_mat
         bmesh.ops.transform(bm, matrix=m, verts=bm.verts)
-        return _new_mesh_obj(name, bm, mat)
+        return _new_mesh_obj(name, bm, [mat])
 
-    # Embedded flush into the vinyl torso curvature so nothing floats in side view
-    parts.append((make_disc("ChestPort_Rim", 0.068, 0.024, -0.006, mats["seam"]), "Chest"))
-    parts.append((make_disc("ChestPort_Coral", 0.058, 0.024, -0.004, mats["coral"]), "Chest"))
-    parts.append((make_disc("ChestPort_Cap", 0.050, 0.024, -0.002, mats["vinyl"]), "Chest"))
+    # Crisp subtle grey circular outline + flush white vinyl disc (no red ring!)
+    parts.append((make_disc("ChestPort_Outline", 0.062, 0.022, -0.007, mats["seam"]), "Chest"))
+    parts.append((make_disc("ChestPort_Disc", 0.058, 0.022, -0.0055, mats["vinyl"]), "Chest"))
+
+    # Iconic stepped horizontal access-slot groove: ___/‾‾‾\___ across the white port disc
+    slot_pts_2d = [
+        (-0.054, -0.005),
+        (-0.022, -0.005),
+        (-0.012, 0.012),
+        (0.012, 0.012),
+        (0.022, -0.005),
+        (0.054, -0.005),
+    ]
+    bm_slot = bmesh.new()
+    rad = 0.0020
+    segs = 8
+    prev_ring = None
+    for idx, (u, v) in enumerate(slot_pts_2d):
+        ctr = port_pos + normal * 0.006 + x_ax * u + y_ax * v
+        if idx < len(slot_pts_2d) - 1:
+            du = slot_pts_2d[idx + 1][0] - u
+            dv = slot_pts_2d[idx + 1][1] - v
+        else:
+            du = u - slot_pts_2d[idx - 1][0]
+            dv = v - slot_pts_2d[idx - 1][1]
+        tan = (x_ax * du + y_ax * dv).normalized()
+        side_v = normal.cross(tan).normalized()
+        ring = []
+        for s in range(segs):
+            a = 2.0 * math.pi * s / segs
+            ring.append(bm_slot.verts.new(ctr + (side_v * math.cos(a) + normal * math.sin(a)) * rad))
+        if prev_ring is not None:
+            for s in range(segs):
+                sn = (s + 1) % segs
+                bm_slot.faces.new((prev_ring[s], prev_ring[sn], ring[sn], ring[s]))
+        prev_ring = ring
+    parts.append((_new_mesh_obj("ChestPort_SlotLine", bm_slot, [mats["seam"]]), "Chest"))
     return parts
 
 
 def _create_leg_parts(side: str, sign: float, mats: dict[str, bpy.types.Material]) -> list[tuple[bpy.types.Object, str]]:
-    """Create stubby inflatable Baymax leg and flat-bottomed rounded foot grounded at Z = 0."""
-    hip_x = sign * 0.215
+    """Short, very plump marshmallow Baymax legs close together, tapering down to rounded feet (Baymax.webp)."""
     bm = bmesh.new()
-    segments = 28
+    segments = 32
+    # (z, cx_abs, rx, ry, y_off)
+    # Inner edge = cx_abs - rx stays tiny (~0.006m) so inner thighs nearly kiss cleanly!
+    # Very plump at top thigh, smoothly tapering narrower to rounded grounded foot!
     leg_ctrl = [
-        (0.000, 0.114, 0.142, -0.028),
-        (0.022, 0.130, 0.158, -0.026),
-        (0.075, 0.138, 0.156, -0.018),
-        (0.165, 0.144, 0.148, -0.008),
-        (0.285, 0.154, 0.152, -0.002),
-        (0.415, 0.168, 0.164, 0.000),
-        (0.535, 0.162, 0.156, 0.000),
+        (0.000, 0.165, 0.112, 0.135, -0.018),
+        (0.025, 0.172, 0.138, 0.162, -0.018),
+        (0.085, 0.184, 0.164, 0.184, -0.014),
+        (0.185, 0.200, 0.188, 0.204, -0.008),
+        (0.310, 0.214, 0.204, 0.216, -0.004),
+        (0.425, 0.220, 0.212, 0.220, -0.002),
+        (0.515, 0.212, 0.202, 0.206, 0.000),
     ]
     leg_profile = _catmull_rom_sample(leg_ctrl, samples_per_seg=3)
-    # Force bottom ring strictly at Z = 0.0
-    leg_profile[0] = (0.0, leg_profile[0][1], leg_profile[0][2], leg_profile[0][3])
+    leg_profile[0] = (0.0, leg_profile[0][1], leg_profile[0][2], leg_profile[0][3], leg_profile[0][4])
 
     rings = []
-    for z, rx, ry, y_off in leg_profile:
+    for z, cx_abs, rx, ry, y_off in leg_profile:
         z_clamped = max(0.0, z)
+        cx = sign * cx_abs
         ring = []
         for i in range(segments):
             a = 2.0 * math.pi * i / segments
-            x = hip_x + rx * math.cos(a)
-            y = y_off + ry * math.sin(a)
+            ca = math.cos(a)
+            sa = math.sin(a)
+            # Softly flatten the very inner medial side near X = 0 so the two legs don't interpenetrate
+            x_raw = cx + rx * ca
+            if sign > 0:
+                x = max(0.005, x_raw)
+            else:
+                x = min(-0.005, x_raw)
+            y = y_off + ry * sa
             ring.append(bm.verts.new((x, y, z_clamped)))
         rings.append(ring)
 
+    leg_mats = [mats["vinyl"], mats["patch"]]
     for r_i in range(len(rings) - 1):
         r0, r1 = rings[r_i], rings[r_i + 1]
+        z_mid = 0.5 * (leg_profile[r_i][0] + leg_profile[r_i + 1][0])
+        is_toe_cap = z_mid < 0.055
         for i in range(segments):
             j = (i + 1) % segments
-            bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+            f = bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+            f.material_index = 1 if is_toe_cap else 0
 
-    sole_center = bm.verts.new((hip_x, leg_profile[0][3], 0.0))
+    sole_center = bm.verts.new((sign * leg_profile[0][1], leg_profile[0][4], 0.0))
     for i in range(segments):
         j = (i + 1) % segments
-        bm.faces.new((rings[0][j], rings[0][i], sole_center))
+        f = bm.faces.new((rings[0][j], rings[0][i], sole_center))
+        f.material_index = 1
 
-    top_center = bm.verts.new((hip_x, 0.0, 0.56))
+    top_center = bm.verts.new((sign * leg_profile[-1][1], 0.0, 0.54))
     for i in range(segments):
         j = (i + 1) % segments
-        bm.faces.new((rings[-1][i], rings[-1][j], top_center))
+        f = bm.faces.new((rings[-1][i], rings[-1][j], top_center))
+        f.material_index = 0
 
-    return [(_new_mesh_obj(f"Leg_{side}", bm, mats["vinyl"]), f"LEG_{side}")]
+    return [(_new_mesh_obj(f"Leg_{side}", bm, leg_mats), f"LEG_{side}")]
 
 
 def _create_arm_parts(side: str, sign: float, mats: dict[str, bpy.types.Material]) -> list[tuple[bpy.types.Object, str]]:
-    """Create ONE continuous plump inflatable Baymax arm + iconic 4-fingered hand."""
+    """Massive club/bowling-pin inflatable Baymax arm swelling toward the forearm + curved 4-fingered hand."""
     parts: list[tuple[bpy.types.Object, str]] = []
 
-    # Continuous spline from tucked shoulder socket down to rounded wrist
+    # Key anatomical signature from Baymax.webp & turnaround:
+    # - Flows smoothly out of upper torso slope (NO protruding round shoulder cap!)
+    # - Swells MUCH wider & plumper through the lower forearm (club/teardrop inflatable shape)
+    # - Flows directly into a massive plump palm with NO skinny wrist pinch!
+    # Control points: (x, y, z, r_frontback, r_side)
     arm_ctrl = [
-        (sign * 0.36, -0.010, 1.30, 0.132),
-        (sign * 0.45, -0.010, 1.25, 0.136),
-        (sign * 0.53, -0.012, 1.09, 0.128),
-        (sign * 0.57, -0.016, 0.93, 0.120),
-        (sign * 0.60, -0.030, 0.77, 0.110),
-        (sign * 0.615, -0.044, 0.63, 0.092),
+        (sign * 0.27, -0.008, 1.48, 0.100, 0.095),
+        (sign * 0.40, -0.010, 1.38, 0.128, 0.118),
+        (sign * 0.52, -0.012, 1.20, 0.155, 0.145),
+        (sign * 0.62, -0.014, 0.99, 0.182, 0.172),
+        (sign * 0.69, -0.018, 0.80, 0.194, 0.184),
+        (sign * 0.69, -0.024, 0.66, 0.174, 0.160),
+        (sign * 0.65, -0.032, 0.57, 0.132, 0.114),
     ]
+
+    arm_mats = [mats["vinyl"]]
+
     arm_tube = _create_spline_tube(
         f"Arm_{side}",
         arm_ctrl,
-        mats["vinyl"],
-        segments=24,
+        arm_mats,
+        segments=30,
         samples_per_seg=4,
     )
     parts.append((arm_tube, f"ARM_{side}"))
 
-    # Soft rounded palm blending naturally from wrist
+    # Wide seamless rounded palm pad continuing naturally from the massive forearm
     palm = _create_ellipsoid(
         f"Palm_{side}",
-        (sign * 0.618, -0.048, 0.565),
-        (0.072, 0.080, 0.086),
+        (sign * 0.635, -0.032, 0.545),
+        (0.095, 0.112, 0.095),
         mats["vinyl"],
-        u_segs=20,
-        v_segs=14,
-        rot_euler=(0.06, -sign * 0.08, 0.0),
+        u_segs=22,
+        v_segs=16,
+        rot_euler=(0.04, sign * 0.18, 0.0),
     )
     parts.append((palm, f"Hand_{side}"))
 
-    # Iconic 4 plump Baymax fingers: 1 thumb + 3 curved stubby fingers
+    # Rounded thumb mound (clearly visible in bighero6.jpg close-up)
+    thumb_base = _create_ellipsoid(
+        f"ThumbBase_{side}",
+        (sign * 0.595, -0.095, 0.535),
+        (0.058, 0.056, 0.056),
+        mats["vinyl"],
+        u_segs=18,
+        v_segs=14,
+    )
+    parts.append((thumb_base, f"Hand_{side}"))
+
+    # Plump curved forward-inward thumb (matches Baymax.webp & bighero6.jpg)
     thumb = _create_spline_tube(
         f"Thumb_{side}",
         [
-            (sign * 0.590, -0.095, 0.570, 0.030),
-            (sign * 0.568, -0.130, 0.528, 0.026),
-            (sign * 0.555, -0.145, 0.495, 0.022),
+            (sign * 0.585, -0.105, 0.525, 0.036, 0.036),
+            (sign * 0.562, -0.125, 0.478, 0.033, 0.033),
+            (sign * 0.540, -0.118, 0.445, 0.028, 0.028),
         ],
-        mats["vinyl"],
-        segments=14,
+        [mats["vinyl"]],
+        segments=16,
         samples_per_seg=2,
     )
     parts.append((thumb, f"Hand_{side}"))
 
+    # 3 plump curved marshmallow fingers curving naturally INWARD toward the belly/thigh (Baymax.webp)
     finger_specs = [
-        ("Index", -0.052, 0.452, 0.026, 0.020),
-        ("Middle", -0.008, 0.442, 0.027, 0.021),
-        ("Ring", 0.036, 0.454, 0.025, 0.019),
+        ("Index", -0.055, 0.428, 0.036, 0.028),
+        ("Middle", -0.005, 0.418, 0.038, 0.029),
+        ("Ring", 0.045, 0.432, 0.035, 0.027),
     ]
     for fname, y_rel, tip_z, r_base, r_tip in finger_specs:
         finger = _create_spline_tube(
             f"Finger_{fname}_{side}",
             [
-                (sign * 0.618, -0.048 + y_rel, 0.525, r_base),
-                (sign * 0.606, -0.055 + y_rel, 0.486, (r_base + r_tip) * 0.5),
-                (sign * 0.592, -0.060 + y_rel, tip_z, r_tip),
+                (sign * 0.655, -0.030 + y_rel, 0.520, r_base, r_base),
+                (sign * 0.642, -0.036 + y_rel, 0.468, (r_base + r_tip) * 0.52, (r_base + r_tip) * 0.52),
+                (sign * 0.598, -0.042 + y_rel, tip_z, r_tip, r_tip),
             ],
-            mats["vinyl"],
-            segments=14,
+            [mats["vinyl"]],
+            segments=16,
             samples_per_seg=2,
         )
         parts.append((finger, f"Hand_{side}"))
@@ -511,72 +600,64 @@ def _create_arm_parts(side: str, sign: float, mats: dict[str, bpy.types.Material
 
 
 def _create_head_and_face(mats: dict[str, bpy.types.Material]) -> list[tuple[bpy.types.Object, str]]:
-    """Create Baymax's pillowy wide oval head nestled snugly onto the torso with iconic connected eyes."""
+    """Baymax's pillowy compact horizontal-oval head nestled directly into the torso (NO visible neck!)."""
     parts: list[tuple[bpy.types.Object, str]] = []
 
-    # Short soft tucked neck fillet (no clunky tall cylinder step)
-    neck_profile = _catmull_rom_sample(
-        [
-            (1.44, 0.185, 0.160, -0.006),
-            (1.48, 0.138, 0.122, -0.008),
-            (1.52, 0.118, 0.106, -0.010),
-            (1.56, 0.128, 0.114, -0.012),
-        ],
-        samples_per_seg=3,
-    )
-    neck = _create_lathe_object("Neck", neck_profile, segments=28, mat=mats["vinyl"])
-    parts.append((neck, "Neck"))
-
-    # Wide pillowy oval head nestled warmly right above shoulders
+    # Compact pillowy oval head resting snugly on the upper torso slope (z_bottom ~ 1.64, z_top ~ 1.94)
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=40, v_segments=26, radius=1.0)
-    head_center = Vector((0.0, -0.016, 1.695))
-    rx, ry, rz = 0.246, 0.178, 0.165
+    bmesh.ops.create_uvsphere(bm, u_segments=44, v_segments=28, radius=1.0)
+    head_center = Vector((0.0, -0.014, 1.792))
+    rx, ry, rz = 0.210, 0.165, 0.148
     for v in bm.verts:
         nx, ny, nz = v.co.x, v.co.y, v.co.z
-        cheek_boost = 1.0 + 0.045 * (1.0 - abs(nz)) * (nx * nx)
-        front_flatten = 0.94 if ny < 0.0 else 1.0
+        # Slightly wider lower cheeks and softly tucked flat chin sitting cleanly into torso crown
+        cheek_boost = 1.0 + 0.055 * (1.0 - abs(nz)) * (nx * nx)
+        bottom_tuck = 0.90 if nz < 0.0 else 1.0
+        front_flatten = 0.95 if ny < 0.0 else 1.0
         v.co = Vector(
             (
                 head_center.x + nx * rx * cheek_boost,
                 head_center.y + ny * ry * front_flatten,
-                head_center.z + nz * rz,
+                head_center.z + nz * rz * bottom_tuck,
             )
         )
-    parts.append((_new_mesh_obj("Head", bm, mats["vinyl"]), "Head"))
+    parts.append((_new_mesh_obj("Head", bm, [mats["vinyl"]]), "Head"))
 
     def face_y(x: float, z: float) -> float:
         dx = x / (rx * 1.01)
-        dz = (z - head_center.z) / rz
+        dz_scale = rz * (0.90 if z < head_center.z else 1.0)
+        dz = (z - head_center.z) / dz_scale
         inside = max(0.05, 1.0 - dx * dx - dz * dz)
-        return head_center.y - (ry * 0.94) * math.sqrt(inside)
+        return head_center.y - (ry * 0.95) * math.sqrt(inside)
 
-    eye_z = 1.698
-    eye_x = 0.088
+    eye_z = 1.805
+    eye_x = 0.080
 
+    # Iconic pure-black circular Baymax eyes (proportioned to Baymax.webp & bighero6.jpg)
     for side, sign in (("L", 1.0), ("R", -1.0)):
         ex = sign * eye_x
-        ey = face_y(ex, eye_z) - 0.002
+        ey = face_y(ex, eye_z) - 0.001
         eye = _create_ellipsoid(
             f"Eye_{side}",
             (ex, ey, eye_z),
-            (0.025, 0.014, 0.028),
+            (0.0255, 0.012, 0.0265),
             mats["eye"],
-            u_segs=20,
-            v_segs=14,
+            u_segs=24,
+            v_segs=16,
             rot_euler=(0.0, 0.0, sign * 0.28),
         )
         parts.append((eye, f"EyeBlink_{side}"))
 
+    # Crisp thin dark connecting bridge hugging the front face contour
     bm_bridge = bmesh.new()
-    steps = 16
+    steps = 18
     tube_segs = 12
-    bridge_rad = 0.0046
+    bridge_rad = 0.0040
     bridge_rings = []
     for s in range(steps + 1):
         t = s / steps
         x = -eye_x + (2.0 * eye_x) * t
-        y = face_y(x, eye_z) - 0.003
+        y = face_y(x, eye_z) - 0.0022
         dx_step = 0.005
         dy_step = face_y(x + dx_step, eye_z) - face_y(x - dx_step, eye_z)
         tan = Vector((2.0 * dx_step, dy_step, 0.0)).normalized()
@@ -595,28 +676,13 @@ def _create_head_and_face(mats: dict[str, bpy.types.Material]) -> list[tuple[bpy
             j = (i + 1) % tube_segs
             bm_bridge.faces.new((r0[i], r0[j], r1[j], r1[i]))
 
-    parts.append((_new_mesh_obj("Eye_Bridge", bm_bridge, mats["eye"]), "Head"))
+    parts.append((_new_mesh_obj("Eye_Bridge", bm_bridge, [mats["eye"]]), "Head"))
     return parts
 
 
 def build_baymax_parts(mats: dict[str, bpy.types.Material]) -> list[tuple[bpy.types.Object, str]]:
     parts: list[tuple[bpy.types.Object, str]] = []
-
-    # Oversampled Catmull-Rom smooth pear-shaped inflatable torso (silky belly curve, zero crease)
-    torso_ctrl = [
-        (0.41, 0.23, 0.20, 0.000),
-        (0.48, 0.40, 0.35, -0.015),
-        (0.60, 0.51, 0.45, -0.036),
-        (0.75, 0.555, 0.495, -0.050),
-        (0.92, 0.535, 0.470, -0.044),
-        (1.09, 0.475, 0.408, -0.026),
-        (1.24, 0.405, 0.335, -0.012),
-        (1.37, 0.320, 0.262, -0.005),
-        (1.46, 0.215, 0.180, -0.005),
-        (1.50, 0.145, 0.125, -0.006),
-    ]
-    torso_rings = _catmull_rom_sample(torso_ctrl, samples_per_seg=4)
-    torso = _create_lathe_object("Torso", torso_rings, segments=40, mat=mats["vinyl"])
+    torso, torso_rings = _create_torso(mats)
     parts.append((torso, "TORSO"))
 
     parts.extend(_create_chest_port(torso_rings, mats))
@@ -653,70 +719,65 @@ def build_armature() -> bpy.types.Object:
             bone.align_roll(align_z)
         return bone
 
-    # Align torso/head bones so local +Z points toward +Y (back), meaning local +X pitches forward (-Y)
     back_vec = Vector((0.0, 1.0, 0.0))
     add_bone("Root", (0.0, 0.0, 0.0), (0.0, 0.0, 0.24), align_z=back_vec)
-    add_bone("Pelvis", (0.0, 0.0, 0.50), (0.0, 0.0, 0.74), "Root", align_z=back_vec)
-    add_bone("Spine", (0.0, 0.0, 0.74), (0.0, 0.0, 1.06), "Pelvis", align_z=back_vec)
-    add_bone("Chest", (0.0, 0.0, 1.06), (0.0, 0.0, 1.46), "Spine", align_z=back_vec)
-    add_bone("Neck", (0.0, -0.008, 1.46), (0.0, -0.012, 1.56), "Chest", align_z=back_vec)
-    add_bone("Head", (0.0, -0.016, 1.56), (0.0, -0.016, 1.84), "Neck", align_z=back_vec)
+    add_bone("Pelvis", (0.0, 0.0, 0.48), (0.0, 0.0, 0.78), "Root", align_z=back_vec)
+    add_bone("Spine", (0.0, 0.0, 0.78), (0.0, 0.0, 1.18), "Pelvis", align_z=back_vec)
+    add_bone("Chest", (0.0, 0.0, 1.18), (0.0, 0.0, 1.60), "Spine", align_z=back_vec)
+    add_bone("Neck", (0.0, -0.008, 1.60), (0.0, -0.012, 1.68), "Chest", align_z=back_vec)
+    add_bone("Head", (0.0, -0.014, 1.68), (0.0, -0.014, 1.94), "Neck", align_z=back_vec)
 
-    # Eye blink bones centered right at each eye so local Y (along bone axis) scales height cleanly
-    add_bone("EyeBlink_L", (0.088, -0.174, 1.698), (0.088, -0.174, 1.748), "Head", align_z=back_vec)
-    add_bone("EyeBlink_R", (-0.088, -0.174, 1.698), (-0.088, -0.174, 1.748), "Head", align_z=back_vec)
+    add_bone("EyeBlink_L", (0.080, -0.158, 1.805), (0.080, -0.158, 1.855), "Head", align_z=back_vec)
+    add_bone("EyeBlink_R", (-0.080, -0.158, 1.805), (-0.080, -0.158, 1.855), "Head", align_z=back_vec)
 
-    # Align arm bones so local +Z points toward -Y (front), meaning:
-    #   - local -X rotates the downward-pointing arm FORWARD & UP toward -Y (front of Baymax)!
-    #   - local +Z (for L) / -Z (for R) raises the arm outward away from torso!
     front_vec = Vector((0.0, -1.0, 0.0))
     for side, sign in (("L", 1.0), ("R", -1.0)):
         add_bone(
             f"Shoulder_{side}",
-            (sign * 0.28, -0.010, 1.30),
-            (sign * 0.44, -0.010, 1.26),
+            (sign * 0.26, -0.008, 1.48),
+            (sign * 0.42, -0.010, 1.36),
             "Chest",
             align_z=front_vec,
         )
         add_bone(
             f"UpperArm_{side}",
-            (sign * 0.44, -0.010, 1.26),
-            (sign * 0.57, -0.016, 0.93),
+            (sign * 0.42, -0.010, 1.36),
+            (sign * 0.62, -0.014, 0.99),
             f"Shoulder_{side}",
             align_z=front_vec,
         )
         add_bone(
             f"Forearm_{side}",
-            (sign * 0.57, -0.016, 0.93),
-            (sign * 0.615, -0.044, 0.63),
+            (sign * 0.62, -0.014, 0.99),
+            (sign * 0.65, -0.032, 0.58),
             f"UpperArm_{side}",
             align_z=front_vec,
         )
         add_bone(
             f"Hand_{side}",
-            (sign * 0.615, -0.044, 0.63),
-            (sign * 0.615, -0.052, 0.46),
+            (sign * 0.65, -0.032, 0.58),
+            (sign * 0.62, -0.042, 0.42),
             f"Forearm_{side}",
             align_z=front_vec,
         )
         add_bone(
             f"Thigh_{side}",
-            (sign * 0.215, 0.0, 0.48),
-            (sign * 0.215, 0.0, 0.26),
+            (sign * 0.21, 0.0, 0.46),
+            (sign * 0.19, 0.0, 0.24),
             "Pelvis",
             align_z=front_vec,
         )
         add_bone(
             f"Shin_{side}",
-            (sign * 0.215, 0.0, 0.26),
-            (sign * 0.215, 0.0, 0.08),
+            (sign * 0.19, 0.0, 0.24),
+            (sign * 0.17, 0.0, 0.08),
             f"Thigh_{side}",
             align_z=front_vec,
         )
         add_bone(
             f"Foot_{side}",
-            (sign * 0.215, 0.0, 0.08),
-            (sign * 0.215, -0.12, 0.04),
+            (sign * 0.17, 0.0, 0.08),
+            (sign * 0.17, -0.10, 0.03),
             f"Shin_{side}",
         )
 
@@ -732,7 +793,6 @@ def _smoothstep(edge0: float, edge1: float, x: float) -> float:
 
 
 def _assign_part_weights(obj: bpy.types.Object, weight_mode: str) -> None:
-    """Assign smooth analytical bone weights before joining into one skinned mesh."""
     groups: dict[str, bpy.types.VertexGroup] = {}
 
     def add_w(bone_name: str, v_idx: int, weight: float) -> None:
@@ -747,8 +807,8 @@ def _assign_part_weights(obj: bpy.types.Object, weight_mode: str) -> None:
     for v in obj.data.vertices:
         z = v.co.z
         if weight_mode == "TORSO":
-            w_chest = _smoothstep(0.94, 1.24, z)
-            w_pelvis = 1.0 - _smoothstep(0.56, 0.84, z)
+            w_chest = _smoothstep(1.02, 1.34, z)
+            w_pelvis = 1.0 - _smoothstep(0.56, 0.88, z)
             w_spine = max(0.0, 1.0 - w_chest - w_pelvis)
             total = w_pelvis + w_spine + w_chest
             add_w("Pelvis", v.index, w_pelvis / total)
@@ -756,8 +816,8 @@ def _assign_part_weights(obj: bpy.types.Object, weight_mode: str) -> None:
             add_w("Chest", v.index, w_chest / total)
         elif weight_mode.startswith("LEG_"):
             side = weight_mode.split("_")[1]
-            w_thigh = _smoothstep(0.20, 0.34, z)
-            w_foot = 1.0 - _smoothstep(0.06, 0.14, z)
+            w_thigh = _smoothstep(0.18, 0.32, z)
+            w_foot = 1.0 - _smoothstep(0.05, 0.12, z)
             w_shin = max(0.0, 1.0 - w_thigh - w_foot)
             total = w_thigh + w_shin + w_foot
             add_w(f"Thigh_{side}", v.index, w_thigh / total)
@@ -765,12 +825,14 @@ def _assign_part_weights(obj: bpy.types.Object, weight_mode: str) -> None:
             add_w(f"Foot_{side}", v.index, w_foot / total)
         elif weight_mode.startswith("ARM_"):
             side = weight_mode.split("_")[1]
-            # Smooth continuous transition from Chest/Shoulder -> UpperArm -> Forearm -> Hand
-            w_sh = _smoothstep(1.18, 1.36, z)
-            w_up = _smoothstep(0.84, 1.02, z) * (1.0 - w_sh)
-            w_ha = 1.0 - _smoothstep(0.58, 0.70, z)
-            w_lo = max(0.0, 1.0 - w_sh - w_up - w_ha)
-            total = w_sh + w_up + w_lo + w_ha
+            # Smoothly anchor innermost shoulder cap into Chest/Shoulder so raising arm has zero tearing
+            w_chest = _smoothstep(1.42, 1.54, z)
+            w_sh = _smoothstep(1.24, 1.44, z) * (1.0 - w_chest)
+            w_up = _smoothstep(0.90, 1.12, z) * (1.0 - w_chest - w_sh)
+            w_ha = 1.0 - _smoothstep(0.54, 0.65, z)
+            w_lo = max(0.0, 1.0 - w_chest - w_sh - w_up - w_ha)
+            total = w_chest + w_sh + w_up + w_lo + w_ha
+            add_w("Chest", v.index, w_chest / total)
             add_w(f"Shoulder_{side}", v.index, w_sh / total)
             add_w(f"UpperArm_{side}", v.index, w_up / total)
             add_w(f"Forearm_{side}", v.index, w_lo / total)
@@ -879,29 +941,21 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
             strip.action_slot = action.slots[0]
         track.mute = False
 
-    # Note on aligned bone axes (right-hand rule X = Y x Z):
-    # - Spine/Chest/Head (tail +Z, local +Z toward +Y):
-    #     +X = lean/nod forward (-Y), +Y = yaw left, +Z = tilt head right
-    # - EyeBlink_L/R (tail +Z): local Y scale squashes vertical height -> blink!
-    # - UpperArm/Forearm/Hand (tail -Z, local +Z toward -Y, so local +X points toward -X):
-    #     +X = lift arm FORWARD & UP toward front (-Y)
-    #     UpperArm_L -Z = swing L arm outward; UpperArm_R +Z = swing R arm outward
-
     # 1. Idle: calm inflatable breathing + occasional soft blink (96 frames = 3.2s)
     idle_rest = {
-        "UpperArm_L": {"rot": (2.0, 0.0, -3.0)},
-        "UpperArm_R": {"rot": (2.0, 0.0, 3.0)},
+        "UpperArm_L": {"rot": (1.5, 0.0, -2.0)},
+        "UpperArm_R": {"rot": (1.5, 0.0, 2.0)},
     }
     idle_inhale = {
-        "Spine": {"rot": (-1.5, 0.0, 0.0), "scale": (1.022, 1.012, 1.022)},
-        "Chest": {"rot": (-1.5, 0.0, 0.0), "scale": (1.025, 1.010, 1.025)},
-        "Head": {"rot": (1.5, 0.0, 0.0)},
-        "UpperArm_L": {"rot": (4.0, 0.0, -7.0)},
-        "UpperArm_R": {"rot": (4.0, 0.0, 7.0)},
+        "Spine": {"rot": (-1.2, 0.0, 0.0), "scale": (1.020, 1.010, 1.020)},
+        "Chest": {"rot": (-1.2, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
+        "Head": {"rot": (1.2, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (3.0, 0.0, -5.0)},
+        "UpperArm_R": {"rot": (3.0, 0.0, 5.0)},
     }
     idle_blink = {
         **idle_rest,
-        "Spine": {"rot": (-0.6, 0.0, 0.0), "scale": (1.008, 1.004, 1.008)},
+        "Spine": {"rot": (-0.5, 0.0, 0.0), "scale": (1.008, 1.004, 1.008)},
         "EyeBlink_L": {"scale": (1.0, 0.08, 1.0)},
         "EyeBlink_R": {"scale": (1.0, 0.08, 1.0)},
     }
@@ -918,24 +972,24 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         ],
     )
 
-    # 2. Listening: attentive slight forward lean + endearing head tilt (72 frames = 2.4s)
+    # 2. Listening: attentive slight forward lean + classic curious Baymax head tilt (72 frames)
     listen_a = {
-        "Spine": {"rot": (4.0, 0.0, 0.0), "scale": (1.01, 1.005, 1.01)},
-        "Chest": {"rot": (3.0, 0.0, 0.0)},
-        "Head": {"rot": (-3.0, 2.0, 9.0)},
-        "UpperArm_L": {"rot": (8.0, 0.0, -8.0)},
-        "Forearm_L": {"rot": (10.0, 0.0, 0.0)},
-        "UpperArm_R": {"rot": (8.0, 0.0, 8.0)},
-        "Forearm_R": {"rot": (10.0, 0.0, 0.0)},
+        "Spine": {"rot": (3.5, 0.0, 0.0), "scale": (1.01, 1.005, 1.01)},
+        "Chest": {"rot": (2.5, 0.0, 0.0)},
+        "Head": {"rot": (-2.0, 2.0, 9.5)},
+        "UpperArm_L": {"rot": (6.0, 0.0, -6.0)},
+        "Forearm_L": {"rot": (8.0, 0.0, 0.0)},
+        "UpperArm_R": {"rot": (6.0, 0.0, 6.0)},
+        "Forearm_R": {"rot": (8.0, 0.0, 0.0)},
     }
     listen_b = {
-        "Spine": {"rot": (5.0, 0.0, 0.0), "scale": (1.024, 1.012, 1.024)},
-        "Chest": {"rot": (3.5, 0.0, 0.0), "scale": (1.02, 1.008, 1.02)},
-        "Head": {"rot": (-2.0, 3.0, 11.5)},
-        "UpperArm_L": {"rot": (11.0, 0.0, -11.0)},
-        "Forearm_L": {"rot": (14.0, 0.0, 0.0)},
-        "UpperArm_R": {"rot": (11.0, 0.0, 11.0)},
-        "Forearm_R": {"rot": (14.0, 0.0, 0.0)},
+        "Spine": {"rot": (4.5, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
+        "Chest": {"rot": (3.0, 0.0, 0.0), "scale": (1.018, 1.008, 1.018)},
+        "Head": {"rot": (-1.5, 3.0, 12.0)},
+        "UpperArm_L": {"rot": (9.0, 0.0, -8.5)},
+        "Forearm_L": {"rot": (12.0, 0.0, 0.0)},
+        "UpperArm_R": {"rot": (9.0, 0.0, 8.5)},
+        "Forearm_R": {"rot": (12.0, 0.0, 0.0)},
     }
     listen_blink = {
         **listen_a,
@@ -955,27 +1009,27 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         ],
     )
 
-    # 3. Looking: upright visual inspection with smooth left-right head scan (84 frames = 2.8s)
+    # 3. Looking: upright visual scan with smooth head turn left-center-right (84 frames)
     look_center = {
-        "Spine": {"rot": (2.5, 0.0, 0.0)},
+        "Spine": {"rot": (2.0, 0.0, 0.0)},
         "Chest": {"rot": (1.5, 0.0, 0.0)},
-        "Head": {"rot": (-2.0, 0.0, 0.0)},
-        "UpperArm_L": {"rot": (6.0, 0.0, -6.0)},
-        "UpperArm_R": {"rot": (6.0, 0.0, 6.0)},
-    }
-    look_left = {
-        "Spine": {"rot": (3.0, 3.5, 0.0), "scale": (1.015, 1.008, 1.015)},
-        "Chest": {"rot": (2.0, 4.0, 0.0)},
-        "Head": {"rot": (-3.0, 16.0, 3.0)},
-        "UpperArm_L": {"rot": (8.0, 0.0, -8.0)},
+        "Head": {"rot": (-1.5, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (5.0, 0.0, -5.0)},
         "UpperArm_R": {"rot": (5.0, 0.0, 5.0)},
     }
+    look_left = {
+        "Spine": {"rot": (2.5, 3.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+        "Chest": {"rot": (1.8, 3.5, 0.0)},
+        "Head": {"rot": (-2.5, 16.0, 3.0)},
+        "UpperArm_L": {"rot": (7.0, 0.0, -7.0)},
+        "UpperArm_R": {"rot": (4.0, 0.0, 4.0)},
+    }
     look_right = {
-        "Spine": {"rot": (3.0, -3.5, 0.0), "scale": (1.015, 1.008, 1.015)},
-        "Chest": {"rot": (2.0, -4.0, 0.0)},
-        "Head": {"rot": (-3.0, -16.0, -3.0)},
-        "UpperArm_L": {"rot": (5.0, 0.0, -5.0)},
-        "UpperArm_R": {"rot": (8.0, 0.0, 8.0)},
+        "Spine": {"rot": (2.5, -3.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+        "Chest": {"rot": (1.8, -3.5, 0.0)},
+        "Head": {"rot": (-2.5, -16.0, -3.0)},
+        "UpperArm_L": {"rot": (4.0, 0.0, -4.0)},
+        "UpperArm_R": {"rot": (7.0, 0.0, 7.0)},
     }
     look_blink = {
         **look_center,
@@ -996,24 +1050,24 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         ],
     )
 
-    # 4. Thinking: gentle upward head tilt + right hand raised thoughtfully forward (90 frames = 3.0s)
+    # 4. Thinking: thoughtful head tilt + right plump arm gently lifted forward (90 frames)
     think_a = {
-        "Spine": {"rot": (-1.0, 0.0, -2.0)},
-        "Chest": {"rot": (-1.5, 0.0, -2.0)},
-        "Head": {"rot": (-7.0, 6.0, -8.0)},
-        "UpperArm_R": {"rot": (34.0, 0.0, 14.0)},
-        "Forearm_R": {"rot": (42.0, 0.0, -14.0)},
-        "Hand_R": {"rot": (10.0, 0.0, 0.0)},
-        "UpperArm_L": {"rot": (4.0, 0.0, -5.0)},
+        "Spine": {"rot": (-1.0, 0.0, -1.8)},
+        "Chest": {"rot": (-1.2, 0.0, -1.8)},
+        "Head": {"rot": (-6.0, 5.0, -8.5)},
+        "UpperArm_R": {"rot": (30.0, 0.0, 14.0)},
+        "Forearm_R": {"rot": (32.0, 0.0, -10.0)},
+        "Hand_R": {"rot": (8.0, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (3.0, 0.0, -4.0)},
     }
     think_b = {
-        "Spine": {"rot": (-2.0, 0.0, 2.0), "scale": (1.02, 1.01, 1.02)},
-        "Chest": {"rot": (-2.0, 0.0, 2.0), "scale": (1.02, 1.01, 1.02)},
-        "Head": {"rot": (-9.0, 9.0, -11.0)},
-        "UpperArm_R": {"rot": (40.0, 0.0, 16.0)},
-        "Forearm_R": {"rot": (48.0, 0.0, -16.0)},
-        "Hand_R": {"rot": (14.0, 0.0, 0.0)},
-        "UpperArm_L": {"rot": (6.0, 0.0, -7.0)},
+        "Spine": {"rot": (-1.8, 0.0, 1.8), "scale": (1.018, 1.009, 1.018)},
+        "Chest": {"rot": (-1.8, 0.0, 1.8), "scale": (1.018, 1.009, 1.018)},
+        "Head": {"rot": (-8.0, 8.0, -11.0)},
+        "UpperArm_R": {"rot": (36.0, 0.0, 17.0)},
+        "Forearm_R": {"rot": (38.0, 0.0, -12.0)},
+        "Hand_R": {"rot": (12.0, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (5.0, 0.0, -6.0)},
     }
     make_clip(
         "Thinking",
@@ -1025,26 +1079,28 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         ],
     )
 
-    # 5. Speaking: iconic warm Baymax forward greeting wave + calm cadence (78 frames = 2.6s)
+    # 5. Speaking: iconic warm Big Hero 6 greeting wave (bighero6.jpg style!) (78 frames)
     speak_a = {
         "Spine": {"rot": (-1.0, 0.0, 0.0), "scale": (1.012, 1.006, 1.012)},
         "Chest": {"rot": (-1.0, 2.0, 0.0)},
-        "Head": {"rot": (1.0, -2.0, 4.0)},
-        "UpperArm_R": {"rot": (52.0, 0.0, 20.0)},
-        "Forearm_R": {"rot": (46.0, 0.0, 10.0)},
-        "Hand_R": {"rot": (8.0, 0.0, 10.0)},
-        "UpperArm_L": {"rot": (14.0, 0.0, -10.0)},
-        "Forearm_L": {"rot": (18.0, 0.0, 0.0)},
+        "Head": {"rot": (0.5, -2.0, 5.0)},
+        "Shoulder_R": {"rot": (6.0, 0.0, 8.0)},
+        "UpperArm_R": {"rot": (48.0, 0.0, 22.0)},
+        "Forearm_R": {"rot": (42.0, 0.0, 8.0)},
+        "Hand_R": {"rot": (8.0, 0.0, 8.0)},
+        "UpperArm_L": {"rot": (10.0, 0.0, -8.0)},
+        "Forearm_L": {"rot": (14.0, 0.0, 0.0)},
     }
     speak_b = {
-        "Spine": {"rot": (-2.0, 0.0, 0.0), "scale": (1.026, 1.012, 1.026)},
-        "Chest": {"rot": (-1.5, -2.0, 0.0), "scale": (1.022, 1.01, 1.022)},
-        "Head": {"rot": (-2.0, 2.0, -3.0)},
-        "UpperArm_R": {"rot": (58.0, 0.0, 26.0)},
-        "Forearm_R": {"rot": (52.0, 0.0, -14.0)},
-        "Hand_R": {"rot": (10.0, 0.0, -12.0)},
-        "UpperArm_L": {"rot": (18.0, 0.0, -13.0)},
-        "Forearm_L": {"rot": (24.0, 0.0, 0.0)},
+        "Spine": {"rot": (-1.8, 0.0, 0.0), "scale": (1.024, 1.012, 1.024)},
+        "Chest": {"rot": (-1.4, -2.0, 0.0), "scale": (1.020, 1.010, 1.020)},
+        "Head": {"rot": (-1.5, 2.0, -3.0)},
+        "Shoulder_R": {"rot": (8.0, 0.0, 10.0)},
+        "UpperArm_R": {"rot": (54.0, 0.0, 28.0)},
+        "Forearm_R": {"rot": (48.0, 0.0, -12.0)},
+        "Hand_R": {"rot": (10.0, 0.0, -10.0)},
+        "UpperArm_L": {"rot": (14.0, 0.0, -11.0)},
+        "Forearm_L": {"rot": (20.0, 0.0, 0.0)},
     }
     speak_blink = {
         **speak_a,
@@ -1065,21 +1121,21 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         ],
     )
 
-    # 6. Error: empathetic gentle head shake + softly relaxed arms (72 frames = 2.4s)
+    # 6. Error: empathetic gentle head shake + calmly relaxed arms (72 frames)
     err_mid = {
-        "Spine": {"rot": (3.0, 0.0, 0.0)},
-        "Chest": {"rot": (2.5, 0.0, 0.0)},
-        "Head": {"rot": (6.0, 0.0, 0.0)},
-        "UpperArm_L": {"rot": (4.0, 0.0, -4.0)},
-        "UpperArm_R": {"rot": (4.0, 0.0, 4.0)},
+        "Spine": {"rot": (2.5, 0.0, 0.0)},
+        "Chest": {"rot": (2.0, 0.0, 0.0)},
+        "Head": {"rot": (5.5, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (3.0, 0.0, -3.0)},
+        "UpperArm_R": {"rot": (3.0, 0.0, 3.0)},
     }
     err_left = {
         **err_mid,
-        "Head": {"rot": (7.0, 12.0, 2.0)},
+        "Head": {"rot": (6.5, 12.0, 2.0)},
     }
     err_right = {
         **err_mid,
-        "Head": {"rot": (7.0, -12.0, -2.0)},
+        "Head": {"rot": (6.5, -12.0, -2.0)},
     }
     make_clip(
         "Error",
@@ -1099,15 +1155,14 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
 
 
 def setup_preview_studio() -> None:
-    """Add soft clinical studio lighting and camera for Blender previewing."""
     world = bpy.data.worlds.new("StudioWorld")
     bpy.context.scene.world = world
     if not world.use_nodes:
         world.use_nodes = True
     bg = next((n for n in world.node_tree.nodes if n.type == "BACKGROUND"), None)
     if bg is not None:
-        bg.inputs["Color"].default_value = (0.88, 0.90, 0.93, 1.0)
-        bg.inputs["Strength"].default_value = 0.8
+        bg.inputs["Color"].default_value = (0.90, 0.92, 0.95, 1.0)
+        bg.inputs["Strength"].default_value = 0.85
 
     def add_area_light(name: str, loc: tuple[float, float, float], target: tuple[float, float, float], energy: float, size: float) -> None:
         ldata = bpy.data.lights.new(name=name, type="AREA")
@@ -1119,16 +1174,16 @@ def setup_preview_studio() -> None:
         direction = Vector(target) - lobj.location
         lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
 
-    add_area_light("KeyLight", (2.6, -3.2, 3.0), (0.0, 0.0, 1.0), energy=180.0, size=2.4)
-    add_area_light("FillLight", (-2.8, -2.4, 1.8), (0.0, 0.0, 1.0), energy=85.0, size=2.8)
-    add_area_light("RimLight", (0.2, 2.8, 2.6), (0.0, 0.0, 1.2), energy=120.0, size=2.2)
+    add_area_light("KeyLight", (2.6, -3.2, 3.1), (0.0, 0.0, 1.0), energy=190.0, size=2.4)
+    add_area_light("FillLight", (-2.8, -2.4, 1.8), (0.0, 0.0, 1.0), energy=90.0, size=2.8)
+    add_area_light("RimLight", (0.2, 2.8, 2.6), (0.0, 0.0, 1.2), energy=130.0, size=2.2)
 
     cam_data = bpy.data.cameras.new("PreviewCamera")
     cam_data.lens = 50.0
     cam_obj = bpy.data.objects.new("PreviewCamera", cam_data)
     bpy.context.collection.objects.link(cam_obj)
-    cam_obj.location = Vector((0.0, -3.9, 1.15))
-    cam_obj.rotation_euler = (Vector((0.0, 0.0, 0.96)) - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
+    cam_obj.location = Vector((0.0, -4.0, 1.10))
+    cam_obj.rotation_euler = (Vector((0.0, 0.0, 0.98)) - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
     bpy.context.scene.camera = cam_obj
 
 
