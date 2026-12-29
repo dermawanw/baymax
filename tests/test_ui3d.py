@@ -355,5 +355,67 @@ def test_web_app_binds_curved_chest_screen_and_supports_all_backlit_modes():
     assert "updateFraming(true);" in js
 
 
+def test_baymax_js_api_send_message_validates_empty_and_dispatches_callback():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+
+    api_readonly = BaymaxJsApi(ctrl)
+    assert api_readonly.get_initial_state()["can_chat"] is False
+    assert api_readonly.send_message("Halo") == {"accepted": False}
+
+    received = []
+
+    def handle_msg(text: str) -> bool:
+        received.append(text)
+        return True
+
+    api_chat = BaymaxJsApi(ctrl, on_send_message=handle_msg)
+    assert api_chat.get_initial_state()["can_chat"] is True
+    assert api_chat.send_message("   ") == {"accepted": False}
+    assert received == []
+    assert api_chat.send_message("Kenapa kepala bisa pusing?") == {"accepted": True}
+    assert received == ["Kenapa kepala bisa pusing?"]
+
+
+def test_web_app_keeps_chest_blank_on_thinking_supports_summary_gestures_and_inline_chat():
+    import re
+    from baymax.ui3d import WEB_DIR, _build_demo_steps
+
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Chest screen must NOT auto-activate scan during thinking or wave during listening.
+    assert 'uiState.state === "looking" || uiState.state === "thinking"' not in js
+    assert 'if (uiState.state === "listening") {\n    return { mode: "wave" };' not in js
+
+    # Supports contextual summary card, all 5 conversational gestures, one-shot transitions, and inline chat bridge.
+    assert 'mode === "summary"' in js
+    for clip in (
+        "Gesture_Wave",
+        "Gesture_Explain",
+        "Gesture_Comfort",
+        "Gesture_Nod",
+        "Gesture_Curious",
+    ):
+        assert clip in js
+    assert "THREE.LoopOnce" in js
+    assert "send_message" in js
+
+    # Accessible native inline chat form with antislop compliance (no em dashes, <=2 backdrop-filter, 44px controls).
+    assert '<form class="chat-form" id="chat-form"' in html
+    assert '<label for="chat-input"' in html
+    assert '<input' in html and 'id="chat-input"' in html
+    assert 'type="submit"' in html
+    assert "\u2014" not in html and "\u2014" not in css and "\u2014" not in js
+    assert len(re.findall(r"(?<!-)\bbackdrop-filter\s*:", css)) <= 2
+
+    # Demo steps showcase contextual gestures and summary card alongside clean thinking.
+    steps = _build_demo_steps()
+    gestures = {ev.gesture for _, ev in steps if ev.gesture is not None}
+    assert {"wave", "explain", "comfort"}.issubset(gestures)
+    screens = [ev.chest_screen for _, ev in steps if ev.chest_screen is not None]
+    assert any(s.get("mode") == "summary" for s in screens)
+
+
 
 

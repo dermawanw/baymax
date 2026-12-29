@@ -14,6 +14,17 @@ const STATE_META = {
   error: { label: "Check device", clip: "Error", ringColor: 0xd9383a, ringOpacity: 0.48 },
 };
 
+const GESTURE_CLIPS = {
+  wave: "Gesture_Wave",
+  explain: "Gesture_Explain",
+  comfort: "Gesture_Comfort",
+  nod: "Gesture_Nod",
+  curious: "Gesture_Curious",
+  calm: "Speaking",
+};
+
+const ONE_SHOT_GESTURES = new Set(["wave", "nod"]);
+
 const appShell = document.getElementById("app-shell");
 const canvas = document.getElementById("baymax-canvas");
 const sceneLoading = document.getElementById("scene-loading");
@@ -22,6 +33,9 @@ const sceneFallbackReason = document.getElementById("scene-fallback-reason");
 const statusBar = document.getElementById("status-bar");
 const stateLabel = document.getElementById("state-label");
 const subtitleText = document.getElementById("subtitle-text");
+const chatForm = document.getElementById("chat-form");
+const chatInput = document.getElementById("chat-input");
+const chatSubmit = document.getElementById("chat-submit");
 
 const btnMotion = document.getElementById("btn-motion");
 const btnMinimize = document.getElementById("btn-minimize");
@@ -51,6 +65,8 @@ const uiState = {
   health_logs: [],
   health_logs_error: null,
   chest_screen: null,
+  gesture: null,
+  can_chat: false,
   page: 0,
   windowPaused: false,
   userMotionPaused: reducedMotionQuery.matches,
@@ -62,6 +78,9 @@ let camera = null;
 let mixer = null;
 let actions = {};
 let activeAction = null;
+let activeActionName = "";
+let activeOneShotName = "";
+let oneShotDoneForTurn = false;
 let floorRingMat = null;
 let floorRingMesh = null;
 
@@ -131,16 +150,38 @@ function resolveEffectiveChestScreen() {
   if (uiState.chest_screen && uiState.chest_screen.mode && uiState.chest_screen.mode !== "off") {
     return uiState.chest_screen;
   }
-  if (uiState.state === "listening") {
-    return { mode: "wave" };
-  }
-  if (uiState.state === "looking" || uiState.state === "thinking") {
+  if (uiState.state === "looking") {
     return { mode: "scan" };
   }
   if (uiState.state === "error") {
     return { mode: "error" };
   }
   return { mode: "off" };
+}
+
+function wrapCanvasText(ctx, text, maxWidth, maxLines) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
+    return [];
+  }
+  const lines = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      if (lines.length >= maxLines) {
+        return lines;
+      }
+      current = words[i];
+    }
+  }
+  if (lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines;
 }
 
 function drawRoundedRectPath(ctx, x, y, w, h, r) {
@@ -476,6 +517,44 @@ function renderChestScreenCanvas(screenCfg, animTime) {
     ctx.fillStyle = "#4A5568";
     ctx.font = '600 20px "Segoe UI", sans-serif';
     ctx.fillText(unitText, 256, 424);
+  } else if (mode === "summary") {
+    drawBacklitGlow(ctx, 48, 86, 416, 340, 32);
+    const title = String(screenCfg.title || "Summary").trim();
+    const rawPoints = Array.isArray(screenCfg.points) ? screenCfg.points : [];
+
+    ctx.fillStyle = "#0F766E";
+    drawRoundedRectPath(ctx, 84, 118, 344, 6, 3);
+    ctx.fill();
+
+    ctx.font = '700 24px "Segoe UI", sans-serif';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    const titleLines = wrapCanvasText(ctx, title, 344, 2);
+    let cursorY = 138;
+    for (const tl of titleLines) {
+      ctx.fillText(tl, 84, cursorY);
+      cursorY += 30;
+    }
+
+    cursorY += 12;
+    ctx.font = '500 20px "Segoe UI", sans-serif';
+    for (let i = 0; i < Math.min(3, rawPoints.length); i += 1) {
+      const ptLines = wrapCanvasText(ctx, String(rawPoints[i] || ""), 316, 2);
+      if (ptLines.length === 0) {
+        continue;
+      }
+      ctx.fillStyle = "#0F766E";
+      ctx.beginPath();
+      ctx.arc(94, cursorY + 11, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#1A1D21";
+      for (const pl of ptLines) {
+        ctx.fillText(pl, 110, cursorY);
+        cursorY += 26;
+      }
+      cursorY += 10;
+    }
   } else if (mode === "wave") {
     drawBacklitGlow(ctx, 112, 146, 288, 220, 46);
     const bars = 9;
@@ -535,7 +614,10 @@ function updateFraming(snap = false) {
   const effScreen = resolveEffectiveChestScreen();
   const focusChest =
     !uiState.health_panel_open &&
-    (effScreen.mode === "scan" || effScreen.mode === "pain_scale" || effScreen.mode === "bmi");
+    (effScreen.mode === "scan" ||
+      effScreen.mode === "pain_scale" ||
+      effScreen.mode === "bmi" ||
+      effScreen.mode === "summary");
   targetCameraZ = focusChest ? baseCameraZ * 0.86 : baseCameraZ;
   targetLookY = focusChest ? baymaxCenterY + 0.08 : baymaxCenterY - 0.03;
 
@@ -553,6 +635,42 @@ function updateFraming(snap = false) {
   renderSingleFrame();
 }
 
+function playClip(clipName, { once = false } = {}) {
+  if (!mixer) {
+    return;
+  }
+  const nextAction = actions[clipName] || actions.Speaking || actions.Idle;
+  if (!nextAction) {
+    return;
+  }
+  const resolvedName = nextAction.getClip().name;
+  if (activeAction === nextAction && activeActionName === resolvedName) {
+    return;
+  }
+  nextAction.reset();
+  if (once) {
+    nextAction.setLoop(THREE.LoopOnce, 1);
+    nextAction.clampWhenFinished = false;
+    activeOneShotName = resolvedName;
+  } else {
+    nextAction.setLoop(THREE.LoopRepeat, Infinity);
+    nextAction.clampWhenFinished = false;
+    activeOneShotName = "";
+  }
+  nextAction.setEffectiveTimeScale(1);
+  nextAction.setEffectiveWeight(1);
+  nextAction.play();
+  if (activeAction && activeAction !== nextAction) {
+    activeAction.crossFadeTo(nextAction, isAnimationHalted() ? 0.01 : 0.35, false);
+  }
+  activeAction = nextAction;
+  activeActionName = resolvedName;
+  if (isAnimationHalted()) {
+    mixer.update(0.02);
+    renderSingleFrame();
+  }
+}
+
 function selectAnimationForState(stateName) {
   const meta = STATE_META[stateName] || STATE_META.idle;
   if (floorRingMat) {
@@ -562,25 +680,19 @@ function selectAnimationForState(stateName) {
   if (!mixer) {
     return;
   }
-  const nextAction = actions[meta.clip] || actions.Idle;
-  if (!nextAction) {
+  if (stateName === "speaking") {
+    const gestureKey = typeof uiState.gesture === "string" ? uiState.gesture.toLowerCase() : "";
+    const isOneShot = ONE_SHOT_GESTURES.has(gestureKey);
+    if (isOneShot && oneShotDoneForTurn) {
+      playClip("Speaking", { once: false });
+      return;
+    }
+    const desiredClip = GESTURE_CLIPS[gestureKey] || "Speaking";
+    playClip(desiredClip, { once: isOneShot });
     return;
   }
-  if (activeAction === nextAction) {
-    return;
-  }
-  nextAction.reset();
-  nextAction.setEffectiveTimeScale(1);
-  nextAction.setEffectiveWeight(1);
-  nextAction.play();
-  if (activeAction) {
-    activeAction.crossFadeTo(nextAction, isAnimationHalted() ? 0.01 : 0.35, false);
-  }
-  activeAction = nextAction;
-  if (isAnimationHalted()) {
-    mixer.update(0.02);
-    renderSingleFrame();
-  }
+  oneShotDoneForTurn = false;
+  playClip(meta.clip, { once: false });
 }
 
 function syncChestScreenImmediate() {
@@ -815,6 +927,18 @@ function initThreeStudio() {
       baymaxCenterY = Math.max(0.5, (box.max.y - box.min.y) * 0.5);
 
       mixer = new THREE.AnimationMixer(model);
+      mixer.addEventListener("finished", (evt) => {
+        if (!evt || !evt.action) {
+          return;
+        }
+        const finishedName = evt.action.getClip().name;
+        if (activeOneShotName && finishedName === activeOneShotName) {
+          activeOneShotName = "";
+          oneShotDoneForTurn = true;
+          const fallbackClip = uiState.state === "speaking" ? "Speaking" : "Idle";
+          playClip(fallbackClip, { once: false });
+        }
+      });
       actions = {};
       for (const clip of gltf.animations) {
         const action = mixer.clipAction(clip);
@@ -942,17 +1066,36 @@ function renderHealthDrawer() {
   }
 }
 
+function renderChatForm() {
+  if (!chatForm || !chatInput || !chatSubmit) {
+    return;
+  }
+  chatForm.hidden = !uiState.can_chat;
+  const busy =
+    uiState.state === "listening" ||
+    uiState.state === "looking" ||
+    uiState.state === "thinking";
+  chatInput.disabled = busy;
+  chatSubmit.disabled = busy;
+  chatSubmit.textContent = busy ? "..." : "Send";
+}
+
 function renderStatusBar() {
   const key = STATE_META[uiState.state] ? uiState.state : "idle";
   const meta = STATE_META[key];
   statusBar.dataset.state = key;
   stateLabel.textContent = meta.label;
-  subtitleText.textContent =
+  const text =
     uiState.subtitle && uiState.subtitle.trim()
-      ? uiState.subtitle
+      ? uiState.subtitle.trim()
       : key === "idle"
-      ? 'Say "Hey Baymax" whenever you need assistance.'
+      ? uiState.can_chat
+        ? 'Ask Baymax anything below, or say "Hey Baymax".'
+        : 'Say "Hey Baymax" whenever you need assistance.'
       : meta.label;
+  subtitleText.textContent = text;
+  subtitleText.classList.toggle("long-reply", text.length > 90 || text.includes("\n"));
+  renderChatForm();
 }
 
 function applyState(snapshot) {
@@ -960,6 +1103,10 @@ function applyState(snapshot) {
     return;
   }
   const prevLogsKey = JSON.stringify(uiState.health_logs);
+  const prevState = uiState.state;
+  const prevGesture = uiState.gesture;
+  const prevSubtitle = uiState.subtitle;
+
   uiState.state = snapshot.state || "idle";
   uiState.subtitle = snapshot.subtitle || "";
   uiState.visible = Boolean(snapshot.visible);
@@ -968,6 +1115,17 @@ function applyState(snapshot) {
   uiState.health_logs = Array.isArray(snapshot.health_logs) ? snapshot.health_logs : [];
   uiState.health_logs_error = snapshot.health_logs_error || null;
   uiState.chest_screen = snapshot.chest_screen || null;
+  uiState.gesture = snapshot.gesture || null;
+  if (typeof snapshot.can_chat === "boolean") {
+    uiState.can_chat = snapshot.can_chat;
+  }
+
+  if (
+    uiState.state === "speaking" &&
+    (prevState !== "speaking" || prevGesture !== uiState.gesture || prevSubtitle !== uiState.subtitle)
+  ) {
+    oneShotDoneForTurn = false;
+  }
 
   if (JSON.stringify(uiState.health_logs) !== prevLogsKey) {
     uiState.page = 0;
@@ -1049,12 +1207,36 @@ btnNextPage.addEventListener("click", () => {
   }
 });
 
+if (chatForm && chatInput) {
+  chatForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) {
+      return;
+    }
+    const api = window.pywebview && window.pywebview.api;
+    if (!api || typeof api.send_message !== "function") {
+      return;
+    }
+    try {
+      const res = await api.send_message(text);
+      if (res && res.accepted) {
+        chatInput.value = "";
+      }
+    } catch (_err) {
+      // Host state loop reports errors cleanly through status bar.
+    }
+  });
+}
+
 window.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") {
     return;
   }
   event.preventDefault();
-  if (uiState.health_panel_open) {
+  if (chatInput && document.activeElement === chatInput) {
+    chatInput.blur();
+  } else if (uiState.health_panel_open) {
     uiState.health_panel_open = false;
     renderHealthDrawer();
     callHost("close_health_panel");

@@ -71,13 +71,25 @@
         <p class="stage-overlay-detail" id="scene-fallback-reason">Unable to initialize 3D view. Voice controls and health history remain active.</p>
       </div>
 
-      <section class="status-dock" aria-label="Baymax status">
+      <section class="status-dock" aria-label="Baymax status and chat">
         <div class="status-bar" id="status-bar" data-state="idle" role="status" aria-live="polite">
           <div class="status-meta">
             <span class="state-dot" id="state-dot" aria-hidden="true"></span>
             <span class="state-label" id="state-label">Standby</span>
           </div>
           <p class="subtitle-text" id="subtitle-text">Say "Hey Baymax" whenever you need assistance.</p>
+          <form class="chat-form" id="chat-form" hidden>
+            <label for="chat-input" class="sr-only">Ask Baymax a question</label>
+            <input
+              type="text"
+              id="chat-input"
+              class="chat-input"
+              placeholder="Ask Baymax anything (Indonesia / English)..."
+              autocomplete="off"
+              maxlength="600"
+            />
+            <button type="submit" id="chat-submit" class="chat-submit-btn">Send</button>
+          </form>
         </div>
       </section>
     </main>

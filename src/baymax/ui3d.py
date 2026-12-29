@@ -253,16 +253,29 @@ class BaymaxJsApi:
         *,
         on_close: Callable[[], None] | None = None,
         on_action: Callable[[str], None] | None = None,
+        on_send_message: Callable[[str], bool] | None = None,
         lock: Any = None,
     ) -> None:
         self.controller = controller
         self.on_close = on_close
         self.on_action = on_action
+        self.on_send_message = on_send_message
         self._lock = lock or threading.Lock()
 
     def get_initial_state(self) -> dict[str, object]:
         with self._lock:
-            return self.controller.to_snapshot()
+            snap = self.controller.to_snapshot()
+        snap["can_chat"] = self.on_send_message is not None
+        return snap
+
+    def send_message(self, text: str) -> dict[str, object]:
+        cleaned = str(text or "").strip()
+        if not cleaned or self.on_send_message is None:
+            return {"accepted": False}
+        accepted = bool(self.on_send_message(cleaned))
+        if accepted and self.on_action is not None:
+            self.on_action("send_message")
+        return {"accepted": accepted}
 
     def minimize(self) -> None:
         with self._lock:
@@ -285,6 +298,83 @@ class BaymaxJsApi:
             self.on_action("quit")
 
 
+def create_interactive_chat_handler(
+    session: Any,
+    controller: OverlayController,
+    *,
+    speak_fn: Callable[[str], None] | None = None,
+    settle_delay_s: float = 5.5,
+) -> Callable[[str], bool]:
+    """Build a non-blocking typed-chat submit handler backed by BaymaxSession."""
+    timer_lock = threading.Lock()
+    settle_timer: list[threading.Timer | None] = [None]
+
+    def _cancel_settle() -> None:
+        with timer_lock:
+            t = settle_timer[0]
+            settle_timer[0] = None
+        if t is not None:
+            t.cancel()
+
+    def _submit(user_text: str) -> bool:
+        cleaned = (user_text or "").strip()
+        if not cleaned or getattr(session, "is_busy", False):
+            return False
+
+        _cancel_settle()
+        controller.request_restore()
+
+        def _worker() -> None:
+            try:
+                outcome = session.run_user_turn(
+                    cleaned,
+                    speak_fn=speak_fn,
+                    auto_idle=False,
+                )
+            except ConnectionError:
+                controller.emit(
+                    UIEvent(
+                        BaymaxState.ERROR,
+                        subtitle="Gagal terhubung ke Ollama. Pastikan Ollama berjalan.",
+                    )
+                )
+                return
+            except Exception as exc:
+                controller.emit(
+                    UIEvent(
+                        BaymaxState.ERROR,
+                        subtitle=f"Error: {exc}",
+                    )
+                )
+                return
+
+            if outcome.pending_action in {"minimize", "shutdown"}:
+                return
+
+            def _settle_to_idle() -> None:
+                if getattr(session, "is_busy", False):
+                    return
+                controller.emit(
+                    UIEvent(
+                        BaymaxState.IDLE,
+                        subtitle=outcome.reply,
+                        clear_chest_screen=True,
+                    )
+                )
+
+            with timer_lock:
+                timer = threading.Timer(max(0.5, float(settle_delay_s)), _settle_to_idle)
+                timer.daemon = True
+                settle_timer[0] = timer
+                timer.start()
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        return True
+
+    return _submit
+
+
 class Baymax3DWindowApp:
     """Native desktop window hosting the offline 3D Baymax WebView2 scene."""
 
@@ -294,6 +384,7 @@ class Baymax3DWindowApp:
         *,
         title: str = "Baymax",
         on_close: Callable[[], None] | None = None,
+        on_user_message: Callable[[str], bool] | None = None,
         asset_dir: Path = WEB_DIR,
         raise_fn: Callable[[Any, str], None] = _win32_raise_window,
         minimize_win_fn: Callable[[Any, str], None] = _win32_minimize_window,
@@ -301,6 +392,7 @@ class Baymax3DWindowApp:
         self.controller = controller
         self.title = title
         self.on_close = on_close
+        self.on_user_message = on_user_message
         self.asset_dir = Path(asset_dir)
         self._raise_fn = raise_fn
         self._minimize_win_fn = minimize_win_fn
@@ -391,6 +483,7 @@ class Baymax3DWindowApp:
             shutdown = self.controller.shutdown_requested
             target_visible = self.controller.visible
             snapshot = self.controller.to_snapshot()
+            snapshot["can_chat"] = self.on_user_message is not None
             self._is_fullscreen = self._read_native_fullscreen(window)
             action = compute_window_action(
                 target_visible=target_visible,
@@ -463,7 +556,12 @@ class Baymax3DWindowApp:
     def run(self) -> None:
         webview = ensure_ui3d_available()
 
-        api = BaymaxJsApi(self.controller, on_close=self.on_close, lock=self._lock)
+        api = BaymaxJsApi(
+            self.controller,
+            on_close=self.on_close,
+            on_send_message=self.on_user_message,
+            lock=self._lock,
+        )
         server = WebAssetServer(self.asset_dir)
         url = server.start()
         try:
@@ -503,12 +601,59 @@ def _build_demo_steps() -> list[tuple[float, UIEvent]]:
     )
     return [
         (0.8, UIEvent(BaymaxState.LISTENING, subtitle="Listening for your voice...", summon=True)),
-        (2.8, UIEvent(BaymaxState.LOOKING, subtitle="Scanning... please stay still.")),
+        (
+            2.2,
+            UIEvent(
+                BaymaxState.THINKING,
+                subtitle="Thinking quietly (chest stays clear during normal questions)...",
+                clear_chest_screen=True,
+            ),
+        ),
+        (
+            3.2,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="Hello. I am Baymax, your personal healthcare companion.",
+                gesture="wave",
+                clear_chest_screen=True,
+            ),
+        ),
+        (2.6, UIEvent(BaymaxState.LOOKING, subtitle="Scanning... please stay still.")),
+        (
+            3.6,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle=(
+                    "Kurang tidur dapat membuat sistem saraf lelah dan memicu sakit kepala ringan. "
+                    "Istirahat cukup dan konsultasikan ke dokter jika keluhan sering berulang."
+                ),
+                gesture="explain",
+                chest_screen={
+                    "mode": "summary",
+                    "title": "Pusing Saat Kurang Tidur",
+                    "points": [
+                        "Kelelahan sistem saraf dan dehidrasi ringan",
+                        "Cukup istirahat dan minum air putih",
+                        "Konsultasikan ke dokter jika berlanjut",
+                    ],
+                },
+            ),
+        ),
+        (
+            3.2,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="Saya mengerti rasa pusing ini tidak nyaman. Mari istirahat sebentar.",
+                gesture="comfort",
+                clear_chest_screen=True,
+            ),
+        ),
         (
             3.2,
             UIEvent(
                 BaymaxState.SPEAKING,
                 subtitle="On a scale of one to ten, how would you rate your pain?",
+                gesture="curious",
                 chest_screen={"mode": "pain_scale", "pain_scale": 4},
             ),
         ),
@@ -517,16 +662,8 @@ def _build_demo_steps() -> list[tuple[float, UIEvent]]:
             UIEvent(
                 BaymaxState.SPEAKING,
                 subtitle="Your calculated BMI is 21.97 kilograms per square meter.",
+                gesture="nod",
                 chest_screen={"mode": "bmi", "bmi": 21.97, "unit": "kg/m^2"},
-            ),
-        ),
-        (2.8, UIEvent(BaymaxState.THINKING, subtitle="Thinking about your symptoms...", clear_chest_screen=True)),
-        (
-            2.6,
-            UIEvent(
-                BaymaxState.SPEAKING,
-                subtitle="Hello. I am Baymax, your personal healthcare companion.",
-                clear_chest_screen=True,
             ),
         ),
         (
@@ -535,6 +672,7 @@ def _build_demo_steps() -> list[tuple[float, UIEvent]]:
                 BaymaxState.THINKING,
                 subtitle="Loading health history...",
                 health_logs_loading=True,
+                clear_chest_screen=True,
             ),
         ),
         (
@@ -542,11 +680,20 @@ def _build_demo_steps() -> list[tuple[float, UIEvent]]:
             UIEvent(
                 BaymaxState.SPEAKING,
                 subtitle="Here are your 6 most recent health notes.",
+                gesture="calm",
                 health_logs=sample_entries,
             ),
         ),
-        (5.0, UIEvent(BaymaxState.IDLE, subtitle="Health history stays open until dismissed.")),
-        (2.8, UIEvent(BaymaxState.SPEAKING, subtitle="Showing empty health history state.", health_logs=())),
+        (4.5, UIEvent(BaymaxState.IDLE, subtitle="Health history stays open until dismissed.")),
+        (
+            2.4,
+            UIEvent(
+                BaymaxState.SPEAKING,
+                subtitle="Showing empty health history state.",
+                gesture="calm",
+                health_logs=(),
+            ),
+        ),
         (2.4, UIEvent(BaymaxState.ERROR, subtitle="Camera unavailable right now.", close_health_logs=True)),
         (3.0, UIEvent(BaymaxState.IDLE, subtitle="Returning to standby.")),
     ]
@@ -594,6 +741,7 @@ def main(argv: list[str] | None = None) -> None:
     show_idle = bool(args.stay_open or not args.demo)
     controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=show_idle)
     stop_event = threading.Event()
+    on_user_message: Callable[[str], bool] | None = None
 
     if args.demo:
         worker = threading.Thread(
@@ -603,8 +751,17 @@ def main(argv: list[str] | None = None) -> None:
             daemon=True,
         )
         worker.start()
+    else:
+        from baymax.session import BaymaxSession
 
-    app = Baymax3DWindowApp(controller, on_close=stop_event.set)
+        session = BaymaxSession(controller=controller, vision_enabled=True)
+        on_user_message = create_interactive_chat_handler(session, controller)
+
+    app = Baymax3DWindowApp(
+        controller,
+        on_close=stop_event.set,
+        on_user_message=on_user_message,
+    )
     try:
         app.run()
     finally:

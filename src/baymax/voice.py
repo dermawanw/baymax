@@ -536,14 +536,25 @@ def main(argv: list[str] | None = None) -> None:
 
     stop_event = threading.Event()
     controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=args.show_idle)
+    shared_session = BaymaxSession(
+        controller=controller,
+        system_prompt=VOICE_SYSTEM_PROMPT,
+        vision_enabled=not args.no_vision,
+        camera_index=args.camera,
+        allow_window_control=True,
+    )
     if args.ui_mode == "2d":
         from baymax.ui import BaymaxOverlayApp
 
         app = BaymaxOverlayApp(controller, edge=args.edge, on_close=stop_event.set)
     else:
-        from baymax.ui3d import Baymax3DWindowApp
+        from baymax.ui3d import Baymax3DWindowApp, create_interactive_chat_handler
 
-        app = Baymax3DWindowApp(controller, on_close=stop_event.set)
+        app = Baymax3DWindowApp(
+            controller,
+            on_close=stop_event.set,
+            on_user_message=create_interactive_chat_handler(shared_session, controller),
+        )
 
     worker = threading.Thread(
         target=run_voice_loop,
@@ -554,6 +565,7 @@ def main(argv: list[str] | None = None) -> None:
             "args": args,
             "controller": controller,
             "stop_event": stop_event,
+            "session": shared_session,
         },
         daemon=True,
     )
