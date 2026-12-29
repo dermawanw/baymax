@@ -19,7 +19,7 @@ DEFAULT_ID_SENTENCE_PAUSE_S = 0.35
 DEFAULT_ID_F5_REPO = "Eempostor/F5-TTS-INDO-FINETUNE-V2"
 DEFAULT_ID_F5_CKPT = "f5_tts_indo_v2.pt"
 DEFAULT_ID_F5_VOCAB = "vocab.txt"
-DEFAULT_ID_F5_NFE = 16
+DEFAULT_ID_F5_NFE = 24
 DEFAULT_ID_F5_SPEED = 0.95
 DEFAULT_ID_SLICE_START_S = 22.35
 DEFAULT_ID_SLICE_END_S = 31.55
@@ -31,6 +31,166 @@ DEFAULT_ID_REF_TEXT = (
 _TOKEN_RE = re.compile(r"[a-zA-Z']+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[^\s])")
 _TORCHAUDIO_PATCHED = False
+
+_ID_DIGITS = (
+    "nol",
+    "satu",
+    "dua",
+    "tiga",
+    "empat",
+    "lima",
+    "enam",
+    "tujuh",
+    "delapan",
+    "sembilan",
+    "sepuluh",
+    "sebelas",
+)
+
+
+def number_to_indonesian_words(n: int) -> str:
+    """Convert an integer into natural spoken Indonesian words."""
+    if n < 0:
+        return f"minus {number_to_indonesian_words(-n)}"
+    if n < 12:
+        return _ID_DIGITS[n]
+    if n < 20:
+        return f"{_ID_DIGITS[n - 10]} belas"
+    if n < 100:
+        tens, rem = divmod(n, 10)
+        return f"{_ID_DIGITS[tens]} puluh" + (f" {_ID_DIGITS[rem]}" if rem else "")
+    if n < 200:
+        rem = n - 100
+        return "seratus" + (f" {number_to_indonesian_words(rem)}" if rem else "")
+    if n < 1000:
+        hundreds, rem = divmod(n, 100)
+        return f"{_ID_DIGITS[hundreds]} ratus" + (
+            f" {number_to_indonesian_words(rem)}" if rem else ""
+        )
+    if n < 2000:
+        rem = n - 1000
+        return "seribu" + (f" {number_to_indonesian_words(rem)}" if rem else "")
+    if n < 1_000_000:
+        thousands, rem = divmod(n, 1000)
+        return f"{number_to_indonesian_words(thousands)} ribu" + (
+            f" {number_to_indonesian_words(rem)}" if rem else ""
+        )
+    if n < 1_000_000_000:
+        millions, rem = divmod(n, 1_000_000)
+        return f"{number_to_indonesian_words(millions)} juta" + (
+            f" {number_to_indonesian_words(rem)}" if rem else ""
+        )
+    return " ".join(_ID_DIGITS[int(ch)] for ch in str(n))
+
+
+_ID_MONTHS = (
+    "",
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+)
+
+
+def _spell_decimal_id(int_part: str, frac_part: str) -> str:
+    whole = number_to_indonesian_words(int(int_part))
+    frac = " ".join(_ID_DIGITS[int(d)] for d in frac_part)
+    return f"{whole} koma {frac}"
+
+
+def _spell_date_id(day: int, month: int, year: int) -> str | None:
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    return (
+        f"{number_to_indonesian_words(day)} "
+        f"{_ID_MONTHS[month]} "
+        f"{number_to_indonesian_words(year)}"
+    )
+
+
+def _spell_time_id(match: re.Match[str]) -> str:
+    hh = int(match.group(1))
+    mm = int(match.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return match.group(0)
+    hour_words = number_to_indonesian_words(hh)
+    if mm == 0:
+        return hour_words
+    if mm < 10:
+        return f"{hour_words} lewat {number_to_indonesian_words(mm)}"
+    return f"{hour_words} {number_to_indonesian_words(mm)}"
+
+
+def normalize_indonesian_for_tts(text: str) -> str:
+    """Expand numbers, dates, times, ranges, decimals, and clinical units into spoken Indonesian words."""
+    out = re.sub(r"\s+", " ", (text or "").strip())
+    if not out:
+        return ""
+
+    # ISO dates (2026-12-17) and DD/MM/YYYY dates (17/12/2026) before range/fraction rules.
+    out = re.sub(
+        r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b",
+        lambda m: _spell_date_id(int(m.group(3)), int(m.group(2)), int(m.group(1))) or m.group(0),
+        out,
+    )
+    out = re.sub(
+        r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b",
+        lambda m: _spell_date_id(int(m.group(1)), int(m.group(2)), int(m.group(3))) or m.group(0),
+        out,
+    )
+
+    # 24-hour clock times (08:30, 14:00) before colon replacement.
+    out = re.sub(r"\b(\d{1,2}):(\d{2})\b", _spell_time_id, out)
+
+    # Common health/clinical units before number expansion so durations stay accurate in F5-TTS.
+    out = re.sub(r"\bkg\s*/\s*m(?:\^2|²)", "kilogram per meter persegi", out, flags=re.IGNORECASE)
+    out = re.sub(r"°\s*c\b", " derajat Celsius", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s*%", " persen", out)
+    out = re.sub(r"(?<=\d)\s*kg\b", " kilogram", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s*cm\b", " sentimeter", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s*mg\b", " miligram", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s*ml\b", " mililiter", out, flags=re.IGNORECASE)
+
+    # Numeric ranges and fractions such as "1-10" or "3/10".
+    out = re.sub(
+        r"\b(\d+)\s*[-–]\s*(\d+)\b",
+        lambda m: f"{number_to_indonesian_words(int(m.group(1)))} sampai {number_to_indonesian_words(int(m.group(2)))}",
+        out,
+    )
+    out = re.sub(
+        r"\b(\d+)\s*/\s*(\d+)\b",
+        lambda m: f"{number_to_indonesian_words(int(m.group(1)))} dari {number_to_indonesian_words(int(m.group(2)))}",
+        out,
+    )
+
+    # Decimals (21.97 or 38,5)
+    out = re.sub(
+        r"\b(\d+)[.,](\d+)\b",
+        lambda m: _spell_decimal_id(m.group(1), m.group(2)),
+        out,
+    )
+
+    # Remaining integers (dates, years, pain scales, counts)
+    out = re.sub(
+        r"\b(\d+)\b",
+        lambda m: number_to_indonesian_words(int(m.group(1))),
+        out,
+    )
+
+    # Replace colons/semicolons/parentheses with natural comma pauses for smoother F5-TTS prosody.
+    out = out.replace(":", ",").replace(";", ",")
+    out = re.sub(r"[()]", " ", out)
+    out = re.sub(r"\s+,", ",", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out
 
 _ID_MARKERS = frozenset(
     {
@@ -335,6 +495,27 @@ def _ensure_soundfile_torchaudio_loader() -> None:
     _TORCHAUDIO_PATCHED = True
 
 
+def _batch_f5_sentences(text: str, *, max_chars: int = 190, min_chars: int = 45) -> list[str]:
+    """Group sentences cleanly for F5-TTS, merging tiny <min_chars chunks to prevent ref_text echo."""
+    sentences = split_speech_sentences(text) or ([text.strip()] if (text or "").strip() else [])
+    batches: list[str] = []
+    current = ""
+    for sent in sentences:
+        if not current:
+            current = sent
+        elif len(current) < min_chars or len(current) + 1 + len(sent) <= max_chars:
+            current = f"{current} {sent}"
+        else:
+            batches.append(current)
+            current = sent
+    if current:
+        if batches and len(current) < min_chars:
+            batches[-1] = f"{batches[-1]} {current}"
+        else:
+            batches.append(current)
+    return batches
+
+
 class F5IndonesianBackend:
     """High-fidelity zero-shot Indonesian voice cloning via F5-TTS Indonesian V2 on CUDA."""
 
@@ -380,18 +561,32 @@ class F5IndonesianBackend:
         import numpy as np
         import torch
 
+        batches = _batch_f5_sentences(text)
+        if not batches:
+            return np.zeros(0, dtype=np.float32), self.sample_rate
+
+        parts: list[Any] = []
+        out_sr = self.sample_rate
         with self._lock:
-            wav_out, sr, _ = self._f5.infer(
-                ref_file=str(self.ref_wav_path),
-                ref_text=self.ref_text,
-                gen_text=text,
-                nfe_step=self.nfe_step,
-                speed=self.speed,
-            )
+            for idx, batch in enumerate(batches):
+                gen_chunk = batch if batch[-1] in ".!?" else f"{batch}."
+                wav_out, sr, _ = self._f5.infer(
+                    ref_file=str(self.ref_wav_path),
+                    ref_text=self.ref_text,
+                    gen_text=gen_chunk,
+                    nfe_step=self.nfe_step,
+                    speed=self.speed,
+                )
+                out_sr = int(sr)
+                if idx > 0:
+                    parts.append(np.zeros(int(out_sr * 0.22), dtype=np.float32))
+                parts.append(np.asarray(wav_out, dtype=np.float32).reshape(-1))
             if self.device == "cuda":
                 torch.cuda.empty_cache()
-        self.sample_rate = int(sr)
-        return np.ascontiguousarray(np.asarray(wav_out, dtype=np.float32)), int(sr)
+
+        self.sample_rate = out_sr
+        combined = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        return np.ascontiguousarray(combined.astype(np.float32, copy=False)), out_sr
 
 
 def split_speech_sentences(text: str) -> list[str]:
@@ -581,8 +776,11 @@ class BaymaxTTS:
             return
         lang = language or detect_speech_language(cleaned)
         if lang == "id" and self.has_indonesian:
+            normalized_id = normalize_indonesian_for_tts(cleaned)
+            if not normalized_id:
+                return
             if getattr(self, "id_f5", None) is not None:
-                gen_text = cleaned if cleaned[-1] in ".!?" else f"{cleaned}."
+                gen_text = normalized_id if normalized_id[-1] in ".!?" else f"{normalized_id}."
                 audio_np, sr = self.id_f5.synthesize(gen_text)
                 self._play_fn(audio_np, sr)
                 return
@@ -592,7 +790,7 @@ class BaymaxTTS:
             if pause_s > 0.0 or abs(id_speed - 1.0) > 1e-3:
                 import numpy as np
 
-                sentences = split_speech_sentences(cleaned)
+                sentences = split_speech_sentences(normalized_id)
                 pause = (
                     np.zeros(int(self.id_sample_rate * pause_s), dtype=np.float32)
                     if pause_s > 0.0
@@ -608,7 +806,7 @@ class BaymaxTTS:
                 self._play_fn(combined, self.id_sample_rate)
                 return
 
-            audio = self.id_model.generate_audio(self.id_voice_state, cleaned)
+            audio = self.id_model.generate_audio(self.id_voice_state, normalized_id)
             self._play_fn(audio.numpy(), self.id_sample_rate)
             return
 

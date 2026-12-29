@@ -226,3 +226,97 @@ def test_baymax_tts_routes_indonesian_to_f5_backend_with_terminal_punctuation():
         ("f5:Halo, saya Baymax, pendamping kesehatan pribadi Anda.", 24000),
         ("en:Hello. I am Baymax.", 24000),
     ]
+
+
+def test_number_to_indonesian_words_covers_dates_scales_and_years():
+    from baymax.tts import number_to_indonesian_words
+
+    assert number_to_indonesian_words(0) == "nol"
+    assert number_to_indonesian_words(3) == "tiga"
+    assert number_to_indonesian_words(10) == "sepuluh"
+    assert number_to_indonesian_words(11) == "sebelas"
+    assert number_to_indonesian_words(16) == "enam belas"
+    assert number_to_indonesian_words(17) == "tujuh belas"
+    assert number_to_indonesian_words(26) == "dua puluh enam"
+    assert number_to_indonesian_words(100) == "seratus"
+    assert number_to_indonesian_words(172) == "seratus tujuh puluh dua"
+    assert number_to_indonesian_words(1000) == "seribu"
+    assert number_to_indonesian_words(2026) == "dua ribu dua puluh enam"
+
+
+def test_normalize_indonesian_for_tts_expands_dates_scales_decimals_and_units():
+    from baymax.tts import normalize_indonesian_for_tts
+
+    sample = (
+        "Catatan kesehatan terbaru Anda adalah sebagai berikut: "
+        "pada tanggal 16 Desember skala nyeri 3. "
+        "Selanjutnya, pada tanggal 17 Desember, skala nyeri 3. "
+        "Paling akhir, pada 26 Desember, nyeri dada dengan skala nyeri 5."
+    )
+    out = normalize_indonesian_for_tts(sample)
+    assert "enam belas Desember" in out
+    assert "tujuh belas Desember" in out
+    assert "dua puluh enam Desember" in out
+    assert "skala nyeri tiga" in out
+    assert "skala nyeri lima" in out
+    assert ":" not in out
+    assert not any(ch.isdigit() for ch in out)
+
+    bmi_out = normalize_indonesian_for_tts("BMI Anda 21.97 kg/m^2 dari 65 kg dan 172 cm, suhu 38,5°C, skala 1-10 atau 3/10 (98%).")
+    assert "dua puluh satu koma sembilan tujuh kilogram per meter persegi" in bmi_out
+    assert "enam puluh lima kilogram" in bmi_out
+    assert "seratus tujuh puluh dua sentimeter" in bmi_out
+    assert "tiga puluh delapan koma lima derajat Celsius" in bmi_out
+    assert "satu sampai sepuluh" in bmi_out
+    assert "tiga dari sepuluh" in bmi_out
+    assert "sembilan puluh delapan persen" in bmi_out
+    assert not any(ch.isdigit() for ch in bmi_out)
+
+    iso_out = normalize_indonesian_for_tts(
+        "Catatan pada 2026-12-17 pukul 08:30 dan 17/12/2026 pukul 14:00."
+    )
+    assert "tujuh belas Desember dua ribu dua puluh enam" in iso_out
+    assert "pukul delapan tiga puluh" in iso_out
+    assert "pukul empat belas" in iso_out
+    assert "sampai" not in iso_out
+    assert "dari" not in iso_out
+    assert not any(ch.isdigit() for ch in iso_out)
+
+
+def test_f5_batch_sentences_merges_short_lead_and_tail_sentences():
+    from baymax.tts import _batch_f5_sentences
+
+    batches = _batch_f5_sentences(
+        "Tentu, saya ulangi lagi. "
+        "Catatan kesehatan terbaru Anda adalah sebagai berikut, pada tanggal enam belas Desember skala nyeri tiga. "
+        "Selanjutnya, pada tanggal tujuh belas Desember, sakit kepala skala nyeri tiga. "
+        "Baik."
+    )
+    assert len(batches) == 2
+    assert batches[0].startswith("Tentu, saya ulangi lagi. Catatan kesehatan")
+    assert batches[-1].endswith("Baik.")
+    assert all(len(chunk) >= 45 for chunk in batches)
+
+
+def test_baymax_tts_normalizes_indonesian_numbers_before_f5_synthesis():
+    f5_calls = []
+
+    class _FakeF5:
+        sample_rate = 24000
+
+        def synthesize(self, text: str):
+            f5_calls.append(text)
+            return text, 24000
+
+    tts = BaymaxTTS.__new__(BaymaxTTS)
+    tts.model = None
+    tts.voice_state = None
+    tts.sample_rate = 24000
+    tts.id_f5 = _FakeF5()
+    tts.id_model = None
+    tts.id_voice_state = None
+    tts.id_sample_rate = 24000
+    tts._play_fn = lambda _a, _sr: None
+
+    tts.speak("Pada tanggal 17 Desember skala nyeri Anda 5.")
+    assert f5_calls == ["Pada tanggal tujuh belas Desember skala nyeri Anda lima."]
