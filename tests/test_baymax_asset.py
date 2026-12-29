@@ -4,6 +4,16 @@ import struct
 
 GLB_PATH = Path(__file__).resolve().parents[1] / "src" / "baymax" / "web" / "assets" / "baymax.glb"
 EXPECTED_CLIPS = {"Idle", "Listening", "Looking", "Thinking", "Speaking", "Error"}
+EXPECTED_FINGER_BONES = {
+    "Thumb_L",
+    "Index_L",
+    "Middle_L",
+    "Ring_L",
+    "Thumb_R",
+    "Index_R",
+    "Middle_R",
+    "Ring_R",
+}
 
 
 def _read_glb_json(path: Path) -> dict:
@@ -37,3 +47,21 @@ def test_baymax_glb_exists_within_budget_and_contains_rig_and_all_state_clips():
     ]
     assert y_mins
     assert -0.15 <= min(y_mins) <= 0.15
+
+
+def test_baymax_glb_contains_articulated_finger_bones_and_uv_mapped_chest_screen():
+    gltf = _read_glb_json(GLB_PATH)
+
+    node_names = {node.get("name") for node in gltf.get("nodes", [])}
+    assert EXPECTED_FINGER_BONES.issubset(node_names)
+
+    # Verify ChestScreen_Mesh exists as a node referencing a mesh with TEXCOORD_0 UVs.
+    screen_nodes = [n for n in gltf.get("nodes", []) if n.get("name") == "ChestScreen_Mesh"]
+    assert len(screen_nodes) == 1
+    mesh_idx = screen_nodes[0].get("mesh")
+    assert mesh_idx is not None
+    assert screen_nodes[0].get("skin") is not None
+
+    screen_mesh = gltf["meshes"][mesh_idx]
+    assert any("TEXCOORD_0" in prim.get("attributes", {}) for prim in screen_mesh.get("primitives", []))
+
