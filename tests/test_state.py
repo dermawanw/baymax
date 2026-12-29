@@ -140,3 +140,83 @@ def test_controller_show_idle_mode_and_shutdown_signal():
     ctrl2 = OverlayController(hide_delay_s=2.0, show_idle=False)
     ctrl2.request_shutdown()
     assert ctrl2.shutdown_requested is True
+
+
+def test_controller_manual_minimize_suppresses_in_flight_turn_until_next_summon_or_restore():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
+    ctrl.drain(now=1.0)
+    assert ctrl.visible is True
+
+    ctrl.request_minimize(now=2.0)
+    assert ctrl.visible is False
+    assert ctrl.suppressed is True
+
+    for state in (
+        BaymaxState.THINKING,
+        BaymaxState.LOOKING,
+        BaymaxState.SPEAKING,
+        BaymaxState.ERROR,
+        BaymaxState.IDLE,
+    ):
+        ctrl.emit(UIEvent(state, subtitle=state.value))
+        ctrl.drain(now=3.0)
+        assert ctrl.visible is False
+        assert ctrl.suppressed is True
+
+    # Waking via next summon clears suppression and restores visibility.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
+    ctrl.drain(now=10.0)
+    assert ctrl.visible is True
+    assert ctrl.suppressed is False
+
+
+def test_controller_voice_minimize_taskbar_restore_deferred_dismiss_and_snapshot():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entry = HealthLogEntry("2026-12-29T10:00:00+00:00", "Mild fatigue", 2)
+
+    ctrl.request_restore(now=1.0)
+    assert ctrl.visible is True
+    assert ctrl.manual_open is True
+    assert ctrl.hide_deadline is None
+
+    # Active voice turn clears manual_open so post-turn auto-minimize resumes.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=2.0)
+    assert ctrl.manual_open is False
+
+    # Deferred health panel dismiss during IDLE schedules hide_deadline instead of instant hide.
+    ctrl.emit(UIEvent(BaymaxState.THINKING, health_logs=(entry,)))
+    ctrl.drain(now=3.0)
+    ctrl.emit(UIEvent(BaymaxState.IDLE))
+    ctrl.drain(now=4.0)
+    ctrl.dismiss_health_panel(now=5.0, defer_hide=True)
+    assert ctrl.health_panel_open is False
+    assert ctrl.visible is True
+    assert ctrl.hide_deadline == 8.0
+    assert ctrl.tick(now=8.0) is True
+    assert ctrl.visible is False
+
+    # Voice minimize hides immediately and suppresses until next summon.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, summon=True))
+    ctrl.drain(now=10.0)
+    ctrl.emit(UIEvent(BaymaxState.IDLE, minimize_window=True))
+    ctrl.drain(now=11.0)
+    assert ctrl.visible is False
+    assert ctrl.suppressed is True
+
+    # Calling LISTENING from IDLE even without explicit summon flag wakes from suppression.
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening"))
+    ctrl.drain(now=12.0)
+    assert ctrl.visible is True
+    assert ctrl.suppressed is False
+
+    snap = ctrl.to_snapshot()
+    assert snap["state"] == "listening"
+    assert snap["visible"] is True
+    assert snap["health_panel_open"] is False
+    assert snap["health_logs"] == [
+        {"timestamp": "2026-12-29T10:00:00+00:00", "note": "Mild fatigue", "pain_scale": 2}
+    ]
+    assert snap["shutdown_requested"] is False
+

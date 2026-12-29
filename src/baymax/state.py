@@ -30,6 +30,8 @@ class UIEvent:
     health_logs_error: str | None = None
     close_health_logs: bool = False
     shutdown: bool = False
+    minimize_window: bool = False
+    summon: bool = False
 
 
 def parse_health_logs_tool_result(
@@ -77,6 +79,8 @@ class OverlayController:
         self.current_state: BaymaxState = BaymaxState.IDLE
         self.subtitle: str = ""
         self.visible: bool = self.show_idle
+        self.manual_open: bool = False
+        self.suppressed: bool = False
         self.health_panel_open: bool = False
         self.health_logs_loading: bool = False
         self.health_logs: tuple[HealthLogEntry, ...] = ()
@@ -90,11 +94,56 @@ class OverlayController:
     def request_shutdown(self) -> None:
         self.shutdown_requested = True
 
+    def request_minimize(self, now: float | None = None) -> None:
+        _ = now
+        self.suppressed = True
+        self.manual_open = False
+        self.health_panel_open = False
+        self.health_logs_loading = False
+        self.hide_deadline = None
+        self.visible = False
+
+    def request_restore(self, now: float | None = None) -> None:
+        _ = now
+        self.suppressed = False
+        self.manual_open = True
+        self.visible = True
+        self.hide_deadline = None
+
+    def to_snapshot(self) -> dict[str, object]:
+        return {
+            "state": self.current_state.value,
+            "subtitle": self.subtitle,
+            "visible": self.visible,
+            "health_panel_open": self.health_panel_open,
+            "health_logs_loading": self.health_logs_loading,
+            "health_logs": [
+                {
+                    "timestamp": item.timestamp,
+                    "note": item.note,
+                    "pain_scale": item.pain_scale,
+                }
+                for item in self.health_logs
+            ],
+            "health_logs_error": self.health_logs_error,
+            "shutdown_requested": self.shutdown_requested,
+        }
+
     def _apply_event(self, event: UIEvent, now: float) -> None:
+        prev_state = self.current_state
         self.current_state = event.state
         self.subtitle = event.subtitle
         if event.shutdown:
             self.shutdown_requested = True
+
+        if event.minimize_window:
+            self.request_minimize(now)
+            return
+
+        if event.summon or (
+            event.state is BaymaxState.LISTENING and prev_state is BaymaxState.IDLE
+        ):
+            self.suppressed = False
 
         if event.close_health_logs:
             self.health_panel_open = False
@@ -113,6 +162,11 @@ class OverlayController:
             self.health_logs_error = None
             self.health_logs = tuple(event.health_logs)
 
+        if self.suppressed:
+            self.visible = False
+            self.hide_deadline = None
+            return
+
         if self.current_state is BaymaxState.ERROR:
             self.visible = True
             self.hide_deadline = now + self.hide_delay_s
@@ -120,7 +174,7 @@ class OverlayController:
             self.visible = True
             self.hide_deadline = None
         elif self.current_state is BaymaxState.IDLE:
-            if self.show_idle:
+            if self.show_idle or self.manual_open:
                 self.visible = True
                 self.hide_deadline = None
             elif self.visible:
@@ -128,6 +182,7 @@ class OverlayController:
             else:
                 self.hide_deadline = None
         else:
+            self.manual_open = False
             self.visible = True
             self.hide_deadline = None
 
@@ -154,15 +209,34 @@ class OverlayController:
         if self.current_state is BaymaxState.ERROR:
             self.current_state = BaymaxState.IDLE
             self.subtitle = ""
-        self.visible = self.show_idle or self.health_panel_open
+        if self.suppressed:
+            self.visible = False
+        else:
+            self.visible = self.show_idle or self.manual_open or self.health_panel_open
         return True
 
-    def dismiss_health_panel(self, now: float | None = None) -> None:
+    def dismiss_health_panel(
+        self,
+        now: float | None = None,
+        *,
+        defer_hide: bool = False,
+    ) -> None:
         t = time.monotonic() if now is None else now
         self.health_panel_open = False
         self.health_logs_loading = False
-        if self.current_state is BaymaxState.IDLE:
+        if self.suppressed:
+            self.visible = False
             self.hide_deadline = None
-            self.visible = self.show_idle
+            return
+        if self.current_state is BaymaxState.IDLE:
+            if self.show_idle or self.manual_open:
+                self.hide_deadline = None
+                self.visible = True
+            elif defer_hide:
+                self.visible = True
+                self.hide_deadline = t + self.hide_delay_s
+            else:
+                self.hide_deadline = None
+                self.visible = False
         elif self.current_state is BaymaxState.ERROR and self.hide_deadline is None:
             self.hide_deadline = t + self.hide_delay_s
