@@ -5,12 +5,14 @@ from baymax.vision import VisionError
 from baymax.voice import (
     CLOSE_PANEL_REPLY,
     EXIT_REPLY,
+    MINIMIZE_REPLY,
     VISION_DISABLED_REPLY,
     VISION_ERROR_REPLY,
     VOICE_SYSTEM_PROMPT,
     clean_for_speech,
     is_close_panel_command,
     is_exit_command,
+    is_minimize_command,
     is_vision_command,
     parse_args,
     resolve_vision_images,
@@ -377,3 +379,113 @@ def test_run_voice_loop_handles_vision_error_tool_error_and_ignores_close_when_p
     assert not any(ev.close_health_logs for ev in states_seen)
     assert any(ev.state is BaymaxState.ERROR and "Camera" in ev.subtitle for ev in states_seen)
     assert any(ev.health_logs_error and "unreadable" in ev.health_logs_error for ev in states_seen)
+
+
+def test_voice_parse_args_ui_mode_defaults_to_3d_and_accepts_2d():
+    assert parse_args([]).ui_mode == "3d"
+    assert parse_args(["--ui", "--ui-mode", "2d"]).ui_mode == "2d"
+    assert parse_args(["--ui", "--ui-mode", "3d"]).ui_mode == "3d"
+
+
+def test_is_minimize_command_matches_explicit_phrases_and_avoids_health_false_positives():
+    for phrase in (
+        "Minimize.",
+        "Minimize window",
+        "Please minimize Baymax.",
+        "Hide Baymax.",
+        "Hide the window.",
+        "Step back.",
+        "Baymax go to sleep.",
+        "Go to sleep.",
+        "Please go to sleep.",
+    ):
+        assert is_minimize_command(phrase) is True, phrase
+
+    for phrase in (
+        "",
+        "Don't minimize.",
+        "Do not hide Baymax.",
+        "I can't go to sleep.",
+        "I want to go to sleep.",
+        "Help me go to sleep.",
+        "I have trouble going to sleep.",
+    ):
+        assert is_minimize_command(phrase) is False, phrase
+
+
+def test_run_voice_loop_emits_summon_and_handles_voice_minimize_command():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    spoken = []
+    states_seen = []
+    turns_called = []
+
+    orig_emit = ctrl.emit
+
+    def recording_emit(event):
+        states_seen.append(event)
+        orig_emit(event)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = recording_emit
+
+    transcripts = iter(["Minimize window.", "Stop your system."])
+
+    class _FakeSTT:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(transcripts)
+
+    class _FakeTTS:
+        def speak(self, text):
+            spoken.append(text)
+
+    def fake_turn(history, user_text, **kwargs):
+        turns_called.append(user_text)
+        return "Okay."
+
+    args = parse_args(["--manual", "--ui"])
+    run_voice_loop(
+        stt=_FakeSTT(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=args,
+        controller=ctrl,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=fake_turn,
+    )
+
+    assert any(ev.state is BaymaxState.LISTENING and ev.summon for ev in states_seen)
+    assert MINIMIZE_REPLY in spoken
+    assert any(ev.minimize_window for ev in states_seen)
+    # Speaking MINIMIZE_REPLY must precede emitting minimize_window=True.
+    speak_idx = next(i for i, ev in enumerate(states_seen) if ev.subtitle == MINIMIZE_REPLY)
+    min_idx = next(i for i, ev in enumerate(states_seen) if ev.minimize_window)
+    assert min_idx > speak_idx
+    assert "Minimize window." not in turns_called
+
+    # Without a UI controller, "Minimize window." is not intercepted.
+    no_ui_turns = []
+    no_ui_transcripts = iter(["Minimize window.", "Stop your system."])
+
+    class _FakeSTT2:
+        def record_vad(self, *, stop_event=None):
+            return [0.1]
+
+        def transcribe(self, audio):
+            return next(no_ui_transcripts)
+
+    run_voice_loop(
+        stt=_FakeSTT2(),
+        tts=_FakeTTS(),
+        wake=None,
+        args=parse_args(["--manual"]),
+        controller=None,
+        stop_event=threading.Event(),
+        input_fn=lambda _: "",
+        turn_fn=lambda _h, text, **kw: (no_ui_turns.append(text) or "OK"),
+    )
+    assert "Minimize window." in no_ui_turns
+

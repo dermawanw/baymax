@@ -56,5 +56,7 @@ def test_initial_prompt_includes_voice_vision_and_health_panel_phrases():
         "can you see me",
         "what do you see",
         "look at this",
+        "minimize",
+        "hide baymax",
     ):
         assert phrase in prompt_lower

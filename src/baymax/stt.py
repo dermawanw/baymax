@@ -11,6 +11,7 @@ INITIAL_PROMPT = (
     "calculate my BMI, weight in kilograms, height in centimeters. "
     "Show my recent health logs, health history, close health logs, "
     "hide health history, close panel, dismiss. "
+    "Minimize window, hide Baymax, step back. "
     "Look at this, what do you see, can you see me, look again. "
     "Stop your system, I am satisfied with my care."
 )

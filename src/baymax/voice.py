@@ -71,6 +71,23 @@ CLOSE_PANEL_PHRASES = (
 )
 CLOSE_PANEL_REPLY = "Okay, I hid your health history."
 
+MINIMIZE_PHRASES = (
+    "minimize",
+    "minimize window",
+    "minimize the window",
+    "minimize baymax",
+    "minimize yourself",
+    "hide baymax",
+    "hide window",
+    "hide the window",
+    "step back",
+    "stand down",
+    "baymax go to sleep",
+    "go to sleep baymax",
+)
+EXACT_MINIMIZE_COMMANDS = frozenset({"go to sleep", "please go to sleep"})
+MINIMIZE_REPLY = "Okay, I will stay in the background."
+
 VISION_PHRASES = (
     "look at this",
     "look at my",
@@ -124,6 +141,19 @@ def is_close_panel_command(text: str) -> bool:
     if not normalized:
         return False
     for phrase in CLOSE_PANEL_PHRASES:
+        for match in re.finditer(rf"\b{re.escape(phrase)}\b", normalized):
+            if not _VISION_NEGATION_RE.search(normalized[: match.start()]):
+                return True
+    return False
+
+
+def is_minimize_command(text: str) -> bool:
+    normalized = _normalize_command(text)
+    if not normalized:
+        return False
+    if normalized in EXACT_MINIMIZE_COMMANDS:
+        return True
+    for phrase in MINIMIZE_PHRASES:
         for match in re.finditer(rf"\b{re.escape(phrase)}\b", normalized):
             if not _VISION_NEGATION_RE.search(normalized[: match.start()]):
                 return True
@@ -199,13 +229,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ui",
         action="store_true",
-        help="Tampilkan overlay Baymax mengambang di pinggir layar (always-on-top)",
+        help="Tampilkan jendela Baymax (default 3D full-screen saat dipanggil, tetap jalan saat minimize)",
+    )
+    parser.add_argument(
+        "--ui-mode",
+        choices=("3d", "2d"),
+        default="3d",
+        help="Mode UI saat --ui aktif: '3d' jendela 3D terpisah (default) atau '2d' overlay pinggir layar",
     )
     parser.add_argument(
         "--edge",
         choices=("right", "left"),
         default="right",
-        help="Sisi layar tempat overlay Baymax menempel (default: right)",
+        help="Sisi layar tempat overlay Baymax 2D menempel (default: right)",
     )
     parser.add_argument(
         "--hide-delay",
@@ -290,7 +326,7 @@ def run_voice_loop(
 
             first_turn = False
             hold_error = False
-            _emit_ui(controller, UIEvent(BaymaxState.LISTENING, subtitle="Listening"))
+            _emit_ui(controller, UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True))
             audio = stt.record_vad(stop_event=stop_event)
             if stop_event is not None and stop_event.is_set():
                 break
@@ -326,6 +362,13 @@ def run_voice_loop(
                 )
                 tts.speak(CLOSE_PANEL_REPLY)
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+                continue
+
+            if controller is not None and is_minimize_command(user_text):
+                print(f"Baymax : {MINIMIZE_REPLY}\n")
+                _emit_ui(controller, UIEvent(BaymaxState.SPEAKING, subtitle=MINIMIZE_REPLY))
+                tts.speak(MINIMIZE_REPLY)
+                _emit_ui(controller, UIEvent(BaymaxState.IDLE, minimize_window=True))
                 continue
 
             if is_vision_command(user_text) and not args.no_vision:
@@ -400,17 +443,27 @@ def main(argv: list[str] | None = None) -> None:
         else BaymaxWakeWord(model=wake_model, threshold=args.threshold)
     )
     mode_info = "manual (Enter + VAD)" if wake is None else f"wake word '{wake.label}'"
-    ui_info = f", overlay: {args.edge}" if args.ui else ""
+    if args.ui:
+        ui_info = f", UI: {args.ui_mode}" + (f" ({args.edge})" if args.ui_mode == "2d" else "")
+    else:
+        ui_info = ""
     print(f"Baymax siap ({time.perf_counter() - t0:.1f}s), mode: {mode_info}{ui_info}. Tekan Ctrl+C untuk keluar.\n")
 
     if not args.ui:
         run_voice_loop(stt=stt, tts=tts, wake=wake, args=args)
         return
 
-    from baymax.ui import BaymaxOverlayApp
-
     stop_event = threading.Event()
     controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=args.show_idle)
+    if args.ui_mode == "2d":
+        from baymax.ui import BaymaxOverlayApp
+
+        app = BaymaxOverlayApp(controller, edge=args.edge, on_close=stop_event.set)
+    else:
+        from baymax.ui3d import Baymax3DWindowApp
+
+        app = Baymax3DWindowApp(controller, on_close=stop_event.set)
+
     worker = threading.Thread(
         target=run_voice_loop,
         kwargs={
@@ -425,8 +478,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     worker.start()
     try:
-        app = BaymaxOverlayApp(controller, edge=args.edge, on_close=stop_event.set)
         app.run()
+    except RuntimeError as exc:
+        print(f"[UI Error] {exc}")
     finally:
         stop_event.set()
         controller.request_shutdown()
