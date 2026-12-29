@@ -67,10 +67,13 @@ const uiState = {
   chest_screen: null,
   gesture: null,
   can_chat: false,
+  chat_busy: false,
   page: 0,
   windowPaused: false,
   userMotionPaused: reducedMotionQuery.matches,
 };
+
+let chatSubmitInFlight = false;
 
 let renderer = null;
 let scene = null;
@@ -650,7 +653,7 @@ function playClip(clipName, { once = false } = {}) {
   nextAction.reset();
   if (once) {
     nextAction.setLoop(THREE.LoopOnce, 1);
-    nextAction.clampWhenFinished = false;
+    nextAction.clampWhenFinished = true;
     activeOneShotName = resolvedName;
   } else {
     nextAction.setLoop(THREE.LoopRepeat, Infinity);
@@ -1072,6 +1075,8 @@ function renderChatForm() {
   }
   chatForm.hidden = !uiState.can_chat;
   const busy =
+    chatSubmitInFlight ||
+    uiState.chat_busy ||
     uiState.state === "listening" ||
     uiState.state === "looking" ||
     uiState.state === "thinking";
@@ -1118,6 +1123,9 @@ function applyState(snapshot) {
   uiState.gesture = snapshot.gesture || null;
   if (typeof snapshot.can_chat === "boolean") {
     uiState.can_chat = snapshot.can_chat;
+  }
+  if (typeof snapshot.chat_busy === "boolean") {
+    uiState.chat_busy = snapshot.chat_busy;
   }
 
   if (
@@ -1211,20 +1219,27 @@ if (chatForm && chatInput) {
   chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
-    if (!text) {
+    if (!text || chatSubmitInFlight || uiState.chat_busy) {
       return;
     }
     const api = window.pywebview && window.pywebview.api;
     if (!api || typeof api.send_message !== "function") {
       return;
     }
+    chatSubmitInFlight = true;
+    renderChatForm();
     try {
       const res = await api.send_message(text);
       if (res && res.accepted) {
         chatInput.value = "";
+      } else {
+        subtitleText.textContent = "Baymax is finishing the current response. Please try again in a moment.";
       }
     } catch (_err) {
       // Host state loop reports errors cleanly through status bar.
+    } finally {
+      chatSubmitInFlight = false;
+      renderChatForm();
     }
   });
 }

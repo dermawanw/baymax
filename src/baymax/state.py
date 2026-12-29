@@ -3,6 +3,7 @@ from enum import Enum
 import json
 import math
 import queue
+import threading
 import time
 
 
@@ -41,6 +42,7 @@ class UIEvent:
     chest_screen: dict[str, object] | None = None
     clear_chest_screen: bool = False
     gesture: str | None = None
+    restore_manual: bool = False
 
 
 def _sanitize_gesture(gesture: str | None) -> str | None:
@@ -200,6 +202,8 @@ class OverlayController:
         self.hide_delay_s = max(0.0, float(hide_delay_s))
         self.show_idle = bool(show_idle)
         self._events: queue.Queue[UIEvent] = queue.Queue()
+        self._seq_lock = threading.Lock()
+        self._event_seq: int = 0
 
         self.current_state: BaymaxState = BaymaxState.IDLE
         self.subtitle: str = ""
@@ -215,14 +219,34 @@ class OverlayController:
         self.hide_deadline: float | None = None
         self.shutdown_requested: bool = False
 
+    @property
+    def event_seq(self) -> int:
+        with self._seq_lock:
+            return self._event_seq
+
     def emit(self, event: UIEvent) -> None:
-        self._events.put(event)
+        with self._seq_lock:
+            self._event_seq += 1
+            self._events.put(event)
+
+    def emit_if_unchanged(self, expected_seq: int, event: UIEvent) -> bool:
+        """Atomically emit event only if no newer events/state requests arrived since expected_seq."""
+        with self._seq_lock:
+            if self._event_seq != expected_seq:
+                return False
+            self._event_seq += 1
+            self._events.put(event)
+            return True
 
     def request_shutdown(self) -> None:
+        with self._seq_lock:
+            self._event_seq += 1
         self.shutdown_requested = True
 
     def request_minimize(self, now: float | None = None) -> None:
         _ = now
+        with self._seq_lock:
+            self._event_seq += 1
         self.suppressed = True
         self.manual_open = False
         self.health_panel_open = False
@@ -234,6 +258,8 @@ class OverlayController:
 
     def request_restore(self, now: float | None = None) -> None:
         _ = now
+        with self._seq_lock:
+            self._event_seq += 1
         self.suppressed = False
         self.manual_open = True
         self.visible = True
@@ -271,7 +297,10 @@ class OverlayController:
             self.request_minimize(now)
             return
 
-        if event.summon or (
+        if event.restore_manual:
+            self.suppressed = False
+            self.manual_open = True
+        elif event.summon or (
             event.state is BaymaxState.LISTENING and prev_state is BaymaxState.IDLE
         ):
             self.suppressed = False
@@ -317,7 +346,7 @@ class OverlayController:
             self.hide_deadline = None
             return
 
-        if self.current_state in {
+        if not event.restore_manual and self.current_state in {
             BaymaxState.LISTENING,
             BaymaxState.LOOKING,
             BaymaxState.THINKING,

@@ -187,3 +187,83 @@ def test_session_serializes_turns_and_ignores_blank_messages():
     worker.join(timeout=2.0)
     assert session.is_busy is False
     assert calls == ["Halo"]
+
+
+def test_session_atomic_reserve_blocks_concurrent_duplicate_turns():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    session = BaymaxSession(controller=ctrl, turn_fn=lambda h, t, **kw: "OK")
+
+    assert session.reserve_turn() is True
+    assert session.is_busy is True
+    # Second concurrent reservation fails atomically without waiting.
+    assert session.reserve_turn() is False
+
+    outcome = session.run_user_turn("Halo", _reserved=True)
+    assert outcome.reply == "OK"
+    assert session.is_busy is False
+    # After completion, new turn can reserve again.
+    assert session.reserve_turn() is True
+    session.release_reservation()
+    assert session.is_busy is False
+
+
+def test_session_show_chest_screen_allowlist_and_ollama_tool_schemas():
+    from ollama._utils import convert_function_to_tool
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    captured_tools = {}
+
+    def fake_turn(history, user_text, *, extra_tools=None, **kwargs):
+        captured_tools.update(extra_tools or {})
+        for forbidden_mode in ("scan", "error", "wave"):
+            res = json.loads(extra_tools["show_chest_screen"](mode=forbidden_mode))
+            assert res["status"] == "ignored", forbidden_mode
+        return "Done."
+
+    session = BaymaxSession(controller=ctrl, turn_fn=fake_turn)
+    session.run_user_turn("Tes schema")
+    assert ctrl.to_snapshot()["chest_screen"] is None
+
+    screen_schema = convert_function_to_tool(captured_tools["show_chest_screen"]).function.parameters
+    assert screen_schema.required == ["mode"]
+    for pname, pinfo in screen_schema.properties.items():
+        assert "," not in str(pinfo.type), f"Invalid multi-type schema for {pname}: {pinfo.type}"
+
+    cam_schema = convert_function_to_tool(captured_tools["inspect_camera"]).function.parameters
+    assert not cam_schema.required
+
+
+def test_session_inspect_camera_clears_scan_screen_on_unexpected_exception():
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    events = []
+    orig_emit = ctrl.emit
+
+    def record_emit(ev):
+        events.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = record_emit
+
+    def crashing_camera(_idx: int) -> bytes:
+        raise RuntimeError("USB driver fault")
+
+    def fake_turn(history, user_text, *, extra_tools=None, **kwargs):
+        try:
+            extra_tools["inspect_camera"](reason="check rash")
+        except RuntimeError:
+            pass
+        return "Maaf, kamera bermasalah."
+
+    session = BaymaxSession(
+        controller=ctrl,
+        vision_enabled=True,
+        turn_fn=fake_turn,
+        capture_fn=crashing_camera,
+    )
+    session.run_user_turn("Lihat ini")
+    look_idx = next(i for i, ev in enumerate(events) if ev.state is BaymaxState.LOOKING)
+    assert any(
+        ev.state is BaymaxState.THINKING and ev.clear_chest_screen
+        for ev in events[look_idx + 1 :]
+    )

@@ -417,5 +417,74 @@ def test_web_app_keeps_chest_blank_on_thinking_supports_summary_gestures_and_inl
     assert any(s.get("mode") == "summary" for s in screens)
 
 
+def test_interactive_chat_handler_settle_timer_never_overwrites_newer_voice_turn_or_races():
+    import threading
+    import time
+    from baymax.session import BaymaxSession
+    from baymax.ui3d import create_interactive_chat_handler
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=False)
+    entered = threading.Event()
+    release = threading.Event()
+    restore_calls = []
+
+    orig_restore = ctrl.request_restore
+
+    def fail_unlocked_restore(*args, **kwargs):
+        restore_calls.append(True)
+        return orig_restore(*args, **kwargs)
+
+    ctrl.request_restore = fail_unlocked_restore
+
+    def fake_turn(history, user_text, **kwargs):
+        entered.set()
+        release.wait(timeout=2.0)
+        return "Jawaban selesai."
+
+    session = BaymaxSession(controller=ctrl, turn_fn=fake_turn)
+    submit = create_interactive_chat_handler(session, ctrl, settle_delay_s=0.12)
+
+    # First submit reserves atomically; immediate duplicate submit MUST be rejected.
+    assert submit("Pertanyaan pertama") is True
+    assert submit("Pertanyaan duplikat") is False
+    # Must restore via thread-safe event queue (not unlocked direct request_restore()).
+    assert restore_calls == []
+
+    assert entered.wait(timeout=1.0)
+    ctrl.drain(now=1.0)
+    assert ctrl.visible is True
+    assert ctrl.manual_open is True
+
+    release.set()
+    # Wait briefly for worker to emit SPEAKING and schedule settle timer.
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        ctrl.drain(now=2.0)
+        if ctrl.current_state is BaymaxState.SPEAKING:
+            break
+        time.sleep(0.01)
+    assert ctrl.current_state is BaymaxState.SPEAKING
+
+    # Voice wake word fires LISTENING before settle_delay_s expires!
+    ctrl.emit(UIEvent(BaymaxState.LISTENING, subtitle="Listening", summon=True, clear_chest_screen=True))
+    ctrl.drain(now=2.05)
+    assert ctrl.current_state is BaymaxState.LISTENING
+
+    # Wait past settle_delay_s (0.12s): timer MUST NOT overwrite LISTENING with stale IDLE!
+    time.sleep(0.25)
+    ctrl.drain(now=2.30)
+    assert ctrl.current_state is BaymaxState.LISTENING
+    assert ctrl.subtitle == "Listening"
+
+
+def test_web_app_clamps_one_shot_gestures_and_guards_inflight_chat_submit():
+    from baymax.ui3d import WEB_DIR
+
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "nextAction.clampWhenFinished = true;" in js
+    assert "chatSubmitInFlight" in js
+    assert "chat_busy" in js
+
+
 
 

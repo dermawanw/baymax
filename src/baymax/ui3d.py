@@ -254,18 +254,21 @@ class BaymaxJsApi:
         on_close: Callable[[], None] | None = None,
         on_action: Callable[[str], None] | None = None,
         on_send_message: Callable[[str], bool] | None = None,
+        is_chat_busy: Callable[[], bool] | None = None,
         lock: Any = None,
     ) -> None:
         self.controller = controller
         self.on_close = on_close
         self.on_action = on_action
         self.on_send_message = on_send_message
+        self.is_chat_busy = is_chat_busy
         self._lock = lock or threading.Lock()
 
     def get_initial_state(self) -> dict[str, object]:
         with self._lock:
             snap = self.controller.to_snapshot()
         snap["can_chat"] = self.on_send_message is not None
+        snap["chat_busy"] = bool(self.is_chat_busy()) if self.is_chat_busy is not None else False
         return snap
 
     def send_message(self, text: str) -> dict[str, object]:
@@ -305,7 +308,7 @@ def create_interactive_chat_handler(
     speak_fn: Callable[[str], None] | None = None,
     settle_delay_s: float = 5.5,
 ) -> Callable[[str], bool]:
-    """Build a non-blocking typed-chat submit handler backed by BaymaxSession."""
+    """Build a race-free non-blocking typed-chat submit handler backed by BaymaxSession."""
     timer_lock = threading.Lock()
     settle_timer: list[threading.Timer | None] = [None]
 
@@ -318,11 +321,29 @@ def create_interactive_chat_handler(
 
     def _submit(user_text: str) -> bool:
         cleaned = (user_text or "").strip()
-        if not cleaned or getattr(session, "is_busy", False):
+        if not cleaned:
             return False
 
+        reserve = getattr(session, "reserve_turn", None)
+        if callable(reserve):
+            if not reserve():
+                return False
+            reserved = True
+        else:
+            if getattr(session, "is_busy", False):
+                return False
+            reserved = False
+
         _cancel_settle()
-        controller.request_restore()
+        # Keep window open via the thread-safe event queue (never unlocked request_restore()).
+        controller.emit(
+            UIEvent(
+                BaymaxState.THINKING,
+                subtitle="Thinking",
+                clear_chest_screen=True,
+                restore_manual=True,
+            )
+        )
 
         def _worker() -> None:
             try:
@@ -330,6 +351,8 @@ def create_interactive_chat_handler(
                     cleaned,
                     speak_fn=speak_fn,
                     auto_idle=False,
+                    keep_open=True,
+                    _reserved=reserved,
                 )
             except ConnectionError:
                 controller.emit(
@@ -348,28 +371,38 @@ def create_interactive_chat_handler(
                 )
                 return
 
-            if outcome.pending_action in {"minimize", "shutdown"}:
+            if outcome.pending_action in {"minimize", "shutdown"} or not outcome.reply:
                 return
+
+            # Capture exact event sequence so any newer voice wake, error, or typed message cancels settle.
+            expected_seq = controller.event_seq
 
             def _settle_to_idle() -> None:
                 if getattr(session, "is_busy", False):
                     return
-                controller.emit(
+                controller.emit_if_unchanged(
+                    expected_seq,
                     UIEvent(
                         BaymaxState.IDLE,
                         subtitle=outcome.reply,
                         clear_chest_screen=True,
-                    )
+                        restore_manual=True,
+                    ),
                 )
 
             with timer_lock:
-                timer = threading.Timer(max(0.5, float(settle_delay_s)), _settle_to_idle)
+                timer = threading.Timer(max(0.05, float(settle_delay_s)), _settle_to_idle)
                 timer.daemon = True
                 settle_timer[0] = timer
                 timer.start()
 
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
+        try:
+            thread = threading.Thread(target=_worker, daemon=True)
+            thread.start()
+        except Exception:
+            if reserved and callable(getattr(session, "release_reservation", None)):
+                session.release_reservation()
+            return False
         return True
 
     return _submit
@@ -385,6 +418,7 @@ class Baymax3DWindowApp:
         title: str = "Baymax",
         on_close: Callable[[], None] | None = None,
         on_user_message: Callable[[str], bool] | None = None,
+        is_chat_busy: Callable[[], bool] | None = None,
         asset_dir: Path = WEB_DIR,
         raise_fn: Callable[[Any, str], None] = _win32_raise_window,
         minimize_win_fn: Callable[[Any, str], None] = _win32_minimize_window,
@@ -393,6 +427,7 @@ class Baymax3DWindowApp:
         self.title = title
         self.on_close = on_close
         self.on_user_message = on_user_message
+        self.is_chat_busy = is_chat_busy
         self.asset_dir = Path(asset_dir)
         self._raise_fn = raise_fn
         self._minimize_win_fn = minimize_win_fn
@@ -484,6 +519,9 @@ class Baymax3DWindowApp:
             target_visible = self.controller.visible
             snapshot = self.controller.to_snapshot()
             snapshot["can_chat"] = self.on_user_message is not None
+            snapshot["chat_busy"] = (
+                bool(self.is_chat_busy()) if self.is_chat_busy is not None else False
+            )
             self._is_fullscreen = self._read_native_fullscreen(window)
             action = compute_window_action(
                 target_visible=target_visible,
@@ -560,6 +598,7 @@ class Baymax3DWindowApp:
             self.controller,
             on_close=self.on_close,
             on_send_message=self.on_user_message,
+            is_chat_busy=self.is_chat_busy,
             lock=self._lock,
         )
         server = WebAssetServer(self.asset_dir)
@@ -742,6 +781,7 @@ def main(argv: list[str] | None = None) -> None:
     controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=show_idle)
     stop_event = threading.Event()
     on_user_message: Callable[[str], bool] | None = None
+    is_chat_busy: Callable[[], bool] | None = None
 
     if args.demo:
         worker = threading.Thread(
@@ -756,11 +796,13 @@ def main(argv: list[str] | None = None) -> None:
 
         session = BaymaxSession(controller=controller, vision_enabled=True)
         on_user_message = create_interactive_chat_handler(session, controller)
+        is_chat_busy = lambda: session.is_busy
 
     app = Baymax3DWindowApp(
         controller,
         on_close=stop_event.set,
         on_user_message=on_user_message,
+        is_chat_busy=is_chat_busy,
     )
     try:
         app.run()

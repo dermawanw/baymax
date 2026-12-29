@@ -74,11 +74,25 @@ class BaymaxSession:
         self.history: list[dict[str, Any]] = history if history is not None else []
 
         self._lock = threading.Lock()
+        self._busy_lock = threading.Lock()
         self._busy = False
 
     @property
     def is_busy(self) -> bool:
-        return self._busy
+        with self._busy_lock:
+            return self._busy
+
+    def reserve_turn(self) -> bool:
+        """Atomically reserve exclusive turn execution before spawning an async worker."""
+        with self._busy_lock:
+            if self._busy:
+                return False
+            self._busy = True
+            return True
+
+    def release_reservation(self) -> None:
+        with self._busy_lock:
+            self._busy = False
 
     def _emit(self, event: UIEvent) -> None:
         if self.controller is not None:
@@ -92,23 +106,29 @@ class BaymaxSession:
         speak_fn: Callable[[str], None] | None = None,
         fallback_pain_scale_fn: Callable[[str], bool] | None = None,
         auto_idle: bool = True,
+        keep_open: bool = False,
+        _reserved: bool = False,
     ) -> TurnOutcome:
         cleaned_input = (user_text or "").strip()
         if not cleaned_input:
+            if _reserved:
+                self.release_reservation()
             return TurnOutcome(reply="")
 
-        with self._lock:
-            self._busy = True
-            try:
+        try:
+            with self._lock:
+                with self._busy_lock:
+                    self._busy = True
                 return self._run_turn_locked(
                     cleaned_input,
                     images=images,
                     speak_fn=speak_fn,
                     fallback_pain_scale_fn=fallback_pain_scale_fn,
                     auto_idle=auto_idle,
+                    keep_open=keep_open,
                 )
-            finally:
-                self._busy = False
+        finally:
+            self.release_reservation()
 
     def _run_turn_locked(
         self,
@@ -118,13 +138,14 @@ class BaymaxSession:
         speak_fn: Callable[[str], None] | None,
         fallback_pain_scale_fn: Callable[[str], bool] | None,
         auto_idle: bool,
+        keep_open: bool = False,
     ) -> TurnOutcome:
         active_screen: list[dict[str, object] | None] = [None]
         active_gesture: list[str | None] = [None]
         pending_action: list[str | None] = [None]
         screen_explicitly_set = [False]
 
-        def inspect_camera(reason: str = "") -> ToolResultWithImages | str:
+        def inspect_camera(reason: str | None = None) -> ToolResultWithImages | str:
             """Capture a live webcam snapshot right now when the user asks Baymax to look at or visually inspect something."""
             if not self.vision_enabled:
                 return "Camera vision is currently disabled by user settings."
@@ -133,27 +154,23 @@ class BaymaxSession:
                     BaymaxState.LOOKING,
                     subtitle="Looking...",
                     chest_screen={"mode": "scan"},
+                    restore_manual=keep_open,
                 )
             )
             try:
                 jpeg_bytes = self.capture_fn(self.camera_index)
             except VisionError as exc:
+                return f"Unable to access camera right now: {exc}"
+            finally:
                 self._emit(
                     UIEvent(
                         BaymaxState.THINKING,
                         subtitle="Thinking",
                         clear_chest_screen=True,
+                        restore_manual=keep_open,
                     )
                 )
-                return f"Unable to access camera right now: {exc}"
 
-            self._emit(
-                UIEvent(
-                    BaymaxState.THINKING,
-                    subtitle="Thinking",
-                    clear_chest_screen=True,
-                )
-            )
             return ToolResultWithImages(
                 text=f"Camera snapshot captured ({reason or 'visual check'}). Describe objectively without diagnosing.",
                 images=(jpeg_bytes,),
@@ -161,8 +178,8 @@ class BaymaxSession:
 
         def show_chest_screen(
             mode: str,
-            title: str = "",
-            points: str | list[str] | None = None,
+            title: str | None = None,
+            points: str | None = None,
             pain_scale: int | None = None,
         ) -> str:
             """Show or hide a visual projection on Baymax's chest ONLY when helpful: 'pain_scale', 'summary' (up to 3 short points separated by '|'), or 'none'."""
@@ -175,9 +192,13 @@ class BaymaxSession:
                         BaymaxState.THINKING,
                         subtitle="Thinking",
                         clear_chest_screen=True,
+                        restore_manual=keep_open,
                     )
                 )
                 return json.dumps({"status": "cleared", "mode": "none"})
+
+            if normalized_mode not in {"pain_scale", "summary"}:
+                return json.dumps({"status": "ignored", "reason": "unsupported chest screen mode"})
 
             candidate: dict[str, object] = {"mode": normalized_mode}
             if normalized_mode == "pain_scale":
@@ -188,8 +209,8 @@ class BaymaxSession:
                 else:
                     candidate["pain_scale"] = pain_scale
             elif normalized_mode == "summary":
-                candidate["title"] = title
-                candidate["points"] = points if points is not None else []
+                candidate["title"] = title or ""
+                candidate["points"] = points if points is not None else ""
 
             sanitized = sanitize_chest_screen(candidate)
             if sanitized is None:
@@ -202,6 +223,7 @@ class BaymaxSession:
                     BaymaxState.THINKING,
                     subtitle="Thinking",
                     chest_screen=sanitized,
+                    restore_manual=keep_open,
                 )
             )
             return json.dumps({"status": "shown", "screen": sanitized}, ensure_ascii=False)
@@ -272,6 +294,7 @@ class BaymaxSession:
                 BaymaxState.THINKING,
                 subtitle="Thinking",
                 clear_chest_screen=True,
+                restore_manual=keep_open,
             )
         )
 
@@ -305,6 +328,7 @@ class BaymaxSession:
                     subtitle=cleaned_reply,
                     chest_screen=active_screen[0],
                     gesture=active_gesture[0],
+                    restore_manual=keep_open,
                 )
             )
             if speak_fn is not None:

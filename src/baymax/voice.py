@@ -554,6 +554,7 @@ def main(argv: list[str] | None = None) -> None:
             controller,
             on_close=stop_event.set,
             on_user_message=create_interactive_chat_handler(shared_session, controller),
+            is_chat_busy=lambda: shared_session.is_busy,
         )
 
     worker = threading.Thread(
