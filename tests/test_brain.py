@@ -202,3 +202,81 @@ def test_run_turn_invokes_on_tool_call_and_on_tool_result_in_order(monkeypatch):
     assert events[1][0] == "result"
     assert events[1][1] == "calculate_bmi"
     assert "22.86" in events[1][3]
+
+
+def test_extract_gesture_and_clean_reply_strips_all_tags_and_validates_name():
+    assert brain.extract_gesture_and_clean_reply(
+        "[gesture:explain] Kepala pusing saat kurang tidur.\n\n[gesture:calm] Istirahat ya."
+    ) == ("explain", "Kepala pusing saat kurang tidur.\n\nIstirahat ya.")
+    assert brain.extract_gesture_and_clean_reply("[GESTURE:Wave] Halo Baymax!") == (
+        "wave",
+        "Halo Baymax!",
+    )
+    assert brain.extract_gesture_and_clean_reply("[gesture:dance] Halo!") == (None, "Halo!")
+    assert brain.extract_gesture_and_clean_reply("Halo tanpa tag.") == (None, "Halo tanpa tag.")
+
+
+def test_run_turn_supports_extra_tools_with_ephemeral_images_and_strips_gestures(monkeypatch):
+    captured_calls = []
+    responses = iter(
+        [
+            _fake_response(
+                tool_calls=[_fake_tool_call("inspect_camera", {"reason": "check red skin"})]
+            ),
+            _fake_response(
+                "[gesture:explain] Terlihat kemerahan ringan. Sebaiknya periksa ke dokter. [gesture:calm]"
+            ),
+        ]
+    )
+
+    def fake_chat(**kwargs):
+        captured_calls.append(
+            {
+                "messages": [dict(m) for m in kwargs["messages"]],
+                "options": dict(kwargs.get("options", {})),
+                "tool_names": [fn.__name__ for fn in kwargs.get("tools", [])],
+            }
+        )
+        return next(responses)
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+
+    def fake_camera(reason: str = ""):
+        return brain.ToolResultWithImages("Snapshot captured.", (b"\xff\xd8snap",))
+
+    gestures_seen = []
+    tool_results_seen = []
+    history: list[dict] = []
+    reply = brain.run_turn(
+        history,
+        "Coba lihat tanganku yang merah ini",
+        extra_tools={"inspect_camera": fake_camera},
+        on_tool_result=lambda name, args, res: tool_results_seen.append((name, res)),
+        on_gesture=gestures_seen.append,
+    )
+
+    assert reply == "Terlihat kemerahan ringan. Sebaiknya periksa ke dokter."
+    assert gestures_seen == ["explain"]
+    assert tool_results_seen == [("inspect_camera", "Snapshot captured.")]
+    assert "inspect_camera" in captured_calls[0]["tool_names"]
+    assert "inspect_camera" not in brain.TOOL_REGISTRY
+    # Preserve Gemma-4 default sampling (no low-temperature override that stalls tool parsing).
+    assert captured_calls[0]["options"] == {"num_ctx": 4096}
+    # Round 2 carries the ephemeral snapshot image, but persistent history never stores bytes or tags.
+    assert any(m.get("images") == [b"\xff\xd8snap"] for m in captured_calls[1]["messages"])
+    assert history == [
+        {"role": "user", "content": "Coba lihat tanganku yang merah ini"},
+        {"role": "assistant", "content": "Terlihat kemerahan ringan. Sebaiknya periksa ke dokter."},
+    ]
+    assert all("images" not in msg for msg in history)
+
+
+def test_system_prompt_enforces_honesty_free_qa_and_expert_referral():
+    prompt_lower = brain.SYSTEM_PROMPT.lower()
+    assert "tidak yakin" in prompt_lower or "tidak tahu" in prompt_lower
+    assert "mengarang" in prompt_lower or "halusinasi" in prompt_lower
+    assert "dokter" in prompt_lower or "tenaga medis" in prompt_lower
+    assert "[gesture:" in prompt_lower
+    assert "calculate_bmi" in brain.SYSTEM_PROMPT
+    assert "log_health_note" in brain.SYSTEM_PROMPT
+    assert "get_recent_health_logs" in brain.SYSTEM_PROMPT
