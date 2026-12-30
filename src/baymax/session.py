@@ -8,6 +8,9 @@ import re
 import threading
 from typing import Any
 from baymax.brain import SYSTEM_PROMPT, ToolResultWithImages, run_turn
+from baymax.bridge import BridgeEvent, StateBridge
+from baymax.rag import MedicalRAG
+from baymax.router import RouteKind, classify_user_utterance
 from baymax.state import (
     BaymaxState,
     OverlayController,
@@ -56,6 +59,9 @@ class BaymaxSession:
         self,
         *,
         controller: OverlayController | None = None,
+        bridge: StateBridge | None = None,
+        rag: MedicalRAG | None = None,
+        use_router: bool = True,
         system_prompt: str = SYSTEM_PROMPT,
         vision_enabled: bool = True,
         camera_index: int = 0,
@@ -65,6 +71,9 @@ class BaymaxSession:
         history: list[dict[str, Any]] | None = None,
     ) -> None:
         self.controller = controller
+        self.bridge = bridge
+        self.rag = rag
+        self.use_router = bool(use_router)
         self.system_prompt = system_prompt
         self.vision_enabled = bool(vision_enabled)
         self.camera_index = int(camera_index)
@@ -76,6 +85,29 @@ class BaymaxSession:
         self._lock = threading.Lock()
         self._busy_lock = threading.Lock()
         self._busy = False
+        self._awaiting_pain_scale = False
+
+    def _publish_bridge(
+        self,
+        *,
+        state: str,
+        chest_screen: str | dict[str, Any] | None = "OFF",
+        highlight: int | None = None,
+        speech_rms: float = 0.0,
+        sfx: str | None = None,
+        subtitle: str = "",
+    ) -> None:
+        if self.bridge is not None:
+            self.bridge.publish(
+                BridgeEvent(
+                    state=state,
+                    chest_screen=chest_screen,
+                    highlight=highlight,
+                    speech_rms=speech_rms,
+                    sfx=sfx,
+                    subtitle=subtitle,
+                )
+            )
 
     @property
     def is_busy(self) -> bool:
@@ -140,6 +172,20 @@ class BaymaxSession:
         auto_idle: bool,
         keep_open: bool = False,
     ) -> TurnOutcome:
+        if self.use_router and not images:
+            decision = classify_user_utterance(
+                user_text, awaiting_pain_scale=self._awaiting_pain_scale
+            )
+            if decision.bypass_llm:
+                return self._execute_routed_decision(
+                    user_text,
+                    decision=decision,
+                    speak_fn=speak_fn,
+                    auto_idle=auto_idle,
+                    keep_open=keep_open,
+                )
+
+        self._awaiting_pain_scale = False
         active_screen: list[dict[str, object] | None] = [None]
         active_gesture: list[str | None] = [None]
         pending_action: list[str | None] = [None]
@@ -319,6 +365,8 @@ class BaymaxSession:
             turn_kwargs["extra_tools"] = extra_tools
         if _supports_kwarg(self.turn_fn, "on_gesture"):
             turn_kwargs["on_gesture"] = _on_gesture
+        if self.rag is not None and _supports_kwarg(self.turn_fn, "rag"):
+            turn_kwargs["rag"] = self.rag
 
         reply = self.turn_fn(self.history, user_text, **turn_kwargs)
         cleaned_reply = (reply or "").strip()
@@ -332,7 +380,28 @@ class BaymaxSession:
         ):
             active_screen[0] = {"mode": "pain_scale", "pain_scale": None}
 
+        if (
+            isinstance(active_screen[0], dict)
+            and str(active_screen[0].get("mode", "")).lower() == "pain_scale"
+            and active_screen[0].get("pain_scale") is None
+        ):
+            self._awaiting_pain_scale = True
+
         if cleaned_reply:
+            bridge_state = "speaking"
+            if active_gesture[0] == "comfort":
+                bridge_state = "empathy"
+            elif (
+                isinstance(active_screen[0], dict)
+                and str(active_screen[0].get("mode", "")).lower() == "pain_scale"
+            ):
+                bridge_state = "pain_scale"
+            self._publish_bridge(
+                state=bridge_state,
+                chest_screen=active_screen[0] or "OFF",
+                subtitle=cleaned_reply,
+                sfx="ui_pop" if bridge_state == "pain_scale" else None,
+            )
             self._emit(
                 UIEvent(
                     BaymaxState.SPEAKING,
@@ -348,10 +417,13 @@ class BaymaxSession:
                     speak_fn(spoken)
 
         if pending_action[0] == "minimize":
+            self._publish_bridge(state="idle", chest_screen="OFF")
             self._emit(UIEvent(BaymaxState.IDLE, minimize_window=True))
         elif pending_action[0] == "shutdown":
+            self._publish_bridge(state="deactivating", chest_screen="OFF", sfx="air_release")
             self._emit(UIEvent(BaymaxState.IDLE, shutdown=True))
         elif auto_idle:
+            self._publish_bridge(state="idle", chest_screen="OFF", subtitle=cleaned_reply)
             self._emit(UIEvent(BaymaxState.IDLE, subtitle=cleaned_reply))
 
         return TurnOutcome(
@@ -359,4 +431,98 @@ class BaymaxSession:
             gesture=active_gesture[0],
             pending_action=pending_action[0],
             chest_screen=active_screen[0],
+        )
+
+    def _execute_routed_decision(
+        self,
+        user_text: str,
+        *,
+        decision: Any,
+        speak_fn: Callable[[str], None] | None,
+        auto_idle: bool,
+        keep_open: bool,
+    ) -> TurnOutcome:
+        if decision.pre_state is not None:
+            self._publish_bridge(
+                state=decision.pre_state,
+                chest_screen=decision.pre_chest_screen or "BODY_SCAN",
+                sfx=decision.pre_sfx,
+                subtitle="Scanning...",
+            )
+            self._emit(
+                UIEvent(
+                    BaymaxState.SCANNING,
+                    subtitle="Scanning...",
+                    chest_screen=decision.pre_chest_screen or {"mode": "BODY_SCAN"},
+                    restore_manual=keep_open,
+                )
+            )
+
+        self._awaiting_pain_scale = decision.kind is RouteKind.PAIN_TRIGGER
+        gesture = "comfort" if decision.kind is RouteKind.EMERGENCY else "curious"
+        if decision.kind is RouteKind.EXIT_LOCKED:
+            gesture = "calm"
+        elif decision.kind is RouteKind.EXIT_CONFIRMED:
+            gesture = "nod"
+
+        target_state = decision.target_state or "speaking"
+        self._publish_bridge(
+            state=target_state,
+            chest_screen=decision.chest_screen or "OFF",
+            sfx=decision.sfx,
+            subtitle=decision.reply,
+        )
+        ui_state = (
+            BaymaxState.DEACTIVATING
+            if decision.kind is RouteKind.EXIT_CONFIRMED
+            else BaymaxState.SPEAKING
+        )
+        self._emit(
+            UIEvent(
+                ui_state,
+                subtitle=decision.reply,
+                chest_screen=decision.chest_screen,
+                gesture=gesture,
+                restore_manual=keep_open,
+            )
+        )
+        if speak_fn is not None and decision.reply:
+            spoken = _clean_for_tts(decision.reply)
+            if spoken:
+                speak_fn(spoken)
+
+        self.history.append({"role": "user", "content": user_text})
+        self.history.append({"role": "assistant", "content": decision.reply})
+
+        pending_action = "shutdown" if decision.should_deactivate else None
+        if decision.should_deactivate:
+            self._emit(UIEvent(BaymaxState.IDLE, shutdown=True))
+        elif auto_idle:
+            if decision.kind is RouteKind.PAIN_TRIGGER:
+                self._emit(
+                    UIEvent(
+                        BaymaxState.IDLE,
+                        subtitle=decision.reply,
+                        chest_screen=decision.chest_screen,
+                    )
+                )
+            else:
+                self._publish_bridge(
+                    state="idle",
+                    chest_screen=decision.chest_screen if decision.kind is RouteKind.EMERGENCY else "OFF",
+                    subtitle=decision.reply,
+                )
+                self._emit(
+                    UIEvent(
+                        BaymaxState.IDLE,
+                        subtitle=decision.reply,
+                        chest_screen=decision.chest_screen if decision.kind is RouteKind.EMERGENCY else None,
+                    )
+                )
+
+        return TurnOutcome(
+            reply=decision.reply,
+            gesture=gesture,
+            pending_action=pending_action,
+            chest_screen=decision.chest_screen,
         )

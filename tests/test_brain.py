@@ -25,7 +25,10 @@ def test_run_turn_plain_reply(monkeypatch):
     ]
 
 
-def test_run_turn_executes_tool_and_returns_final_reply(monkeypatch):
+def test_run_turn_executes_tool_and_returns_final_reply(tmp_path, monkeypatch):
+    from baymax import tools
+
+    monkeypatch.setattr(tools, "DB_FILE", tmp_path / "health_log.db")
     captured_messages = []
     responses = iter(
         [
@@ -175,7 +178,10 @@ def test_run_turn_with_images_and_tool_call_keeps_images_in_turn_only(monkeypatc
     assert "images" not in history[0]
 
 
-def test_run_turn_invokes_on_tool_call_and_on_tool_result_in_order(monkeypatch):
+def test_run_turn_invokes_on_tool_call_and_on_tool_result_in_order(tmp_path, monkeypatch):
+    from baymax import tools
+
+    monkeypatch.setattr(tools, "DB_FILE", tmp_path / "health_log.db")
     events = []
     responses = iter(
         [
@@ -280,3 +286,47 @@ def test_system_prompt_enforces_honesty_free_qa_and_expert_referral():
     assert "calculate_bmi" in brain.SYSTEM_PROMPT
     assert "log_health_note" in brain.SYSTEM_PROMPT
     assert "get_recent_health_logs" in brain.SYSTEM_PROMPT
+    assert "kontraksi" in prompt_lower or "i am" in prompt_lower
+    assert "emoji" in prompt_lower
+
+
+def test_enforce_baymax_speech_style_expands_en_contractions_and_strips_emojis():
+    out_en = brain.enforce_baymax_speech_style(
+        "I'm Baymax 😊. I can't diagnose you, so it's best you don't ignore symptoms.",
+        language="en",
+    )
+    assert "I am Baymax" in out_en
+    assert "cannot" in out_en
+    assert "it is" in out_en
+    assert "do not" in out_en
+    assert "😊" not in out_en
+    assert "'" not in out_en
+
+    out_id = brain.enforce_baymax_speech_style(
+        "- Minum air putih cukup 💧\n- Istirahat sejenak.",
+        language="id",
+    )
+    assert "💧" not in out_id
+    assert not out_id.startswith("-")
+
+
+def test_run_turn_injects_grounded_rag_context_ephemerally(monkeypatch):
+    from baymax.rag import MedicalRAG
+
+    captured = []
+
+    def fake_chat(**kwargs):
+        captured.append([dict(m) for m in kwargs["messages"]])
+        return _fake_response("[gesture:explain] I am unable to diagnose, please rest and consult a doctor.")
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+
+    history: list[dict] = []
+    rag = MedicalRAG()
+    reply = brain.run_turn(history, "Why do I get a tension headache from lack of sleep?", rag=rag)
+    assert "doctor" in reply.lower()
+    sys_contents = " ".join(m["content"] for m in captured[0] if m["role"] == "system")
+    assert "MedlinePlus" in sys_contents
+    # RAG reference must stay ephemeral and never pollute persistent chat history
+    assert len(history) == 2
+    assert all("MedlinePlus" not in m["content"] for m in history)

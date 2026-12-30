@@ -1,27 +1,65 @@
 import json
+import sqlite3
 from baymax import tools
 
 
-def test_calculate_bmi_valid():
+def test_calculate_bmi_valid_and_persists_to_sqlite(tmp_path, monkeypatch):
+    db_path = tmp_path / "health_log.db"
+    monkeypatch.setattr(tools, "DB_FILE", db_path)
+    monkeypatch.setattr(tools, "LOG_FILE", tmp_path / "missing.jsonl")
+
     result = json.loads(tools.calculate_bmi(65, 172))
     assert result["bmi"] == 21.97
+    assert result["unit"] == "kg/m^2"
+    assert db_path.exists()
+
+    history = json.loads(tools.get_bmi_history(limit=5))
+    assert history["count"] == 1
+    assert history["entries"][0]["bmi"] == 21.97
+    assert history["entries"][0]["weight_kg"] == 65.0
+    assert history["entries"][0]["height_cm"] == 172.0
 
 
-def test_calculate_bmi_invalid():
+def test_calculate_bmi_invalid(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "DB_FILE", tmp_path / "health_log.db")
     assert tools.calculate_bmi(0, 172).startswith("Error:")
 
 
-def test_log_health_note_clamps_pain_and_writes(tmp_path, monkeypatch):
-    log_path = tmp_path / "health_log.jsonl"
-    monkeypatch.setattr(tools, "LOG_FILE", log_path)
+def test_log_health_note_clamps_pain_and_writes_sqlite(tmp_path, monkeypatch):
+    db_path = tmp_path / "health_log.db"
+    monkeypatch.setattr(tools, "DB_FILE", db_path)
+    monkeypatch.setattr(tools, "LOG_FILE", tmp_path / "health_log.jsonl")
 
     result = json.loads(tools.log_health_note("pusing ringan", pain_scale=15))
     assert result["status"] == "saved"
     assert result["entry"]["pain_scale"] == 10
 
-    lines = log_path.read_text(encoding="utf-8").strip().splitlines()
-    assert len(lines) == 1
-    assert json.loads(lines[0])["note"] == "pusing ringan"
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute("SELECT note, pain_scale FROM health_logs").fetchall()
+    assert rows == [("pusing ringan", 10)]
+
+
+def test_sqlite_non_destructive_import_from_legacy_jsonl(tmp_path, monkeypatch):
+    legacy_jsonl = tmp_path / "health_log.jsonl"
+    legacy_entries = [
+        {"timestamp": "2026-12-16T16:02:23+00:00", "note": "Kepala agak pusing", "pain_scale": 3},
+        {"timestamp": "2026-12-26T06:42:38+00:00", "note": "Nyeri bahu", "pain_scale": 5},
+    ]
+    legacy_jsonl.write_text(
+        "\n".join(json.dumps(item) for item in legacy_entries) + "\n",
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "health_log.db"
+    monkeypatch.setattr(tools, "LOG_FILE", legacy_jsonl)
+    monkeypatch.setattr(tools, "DB_FILE", db_path)
+
+    loaded = json.loads(tools.get_recent_health_logs(limit=10))
+    assert loaded["count"] == 2
+    assert [e["note"] for e in loaded["entries"]] == ["Kepala agak pusing", "Nyeri bahu"]
+    # Legacy JSONL file MUST NOT be deleted or modified
+    assert legacy_jsonl.exists()
+    assert len(legacy_jsonl.read_text(encoding="utf-8").splitlines()) == 2
+    assert "get_bmi_history" in tools.TOOL_REGISTRY
     
 
 def test_get_recent_health_logs_when_missing(tmp_path, monkeypatch):

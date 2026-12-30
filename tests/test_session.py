@@ -321,3 +321,63 @@ def test_session_refreshes_open_health_panel_when_update_health_note_runs():
     assert ctrl.health_panel_open is False
     session.run_user_turn("Perbarui lagi jadi 7")
     assert ctrl.health_panel_open is False
+
+
+def test_session_router_bypasses_llm_for_emergency_exit_lock_and_pain_trigger_and_emits_bridge():
+    from baymax.bridge import StateBridge
+    from baymax.rag import MedicalRAG
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    bridge = StateBridge()
+    bridge_events = []
+    bridge.subscribe(bridge_events.append)
+
+    llm_calls = []
+
+    def fail_if_called(history, user_text, **kwargs):
+        llm_calls.append(user_text)
+        return "LLM reply"
+
+    spoken = []
+    session = BaymaxSession(
+        controller=ctrl,
+        bridge=bridge,
+        rag=MedicalRAG(),
+        turn_fn=fail_if_called,
+    )
+
+    # 1. Red-flag emergency bypasses LLM completely and emits alert chest screen
+    out_em = session.run_user_turn("Saya nyeri dada hebat dan sesak napas.", speak_fn=spoken.append)
+    assert llm_calls == []
+    assert "112" in out_em.reply and "119" in out_em.reply
+    assert any(
+        ev["chest_screen"] == "MEDICAL_DATA" and ev.get("meta", {}).get("alert") is True
+        for ev in bridge_events
+    )
+
+    # 2. Pain trigger ("Aduh") bypasses LLM, emits scanning -> pain_scale to bridge
+    bridge_events.clear()
+    out_pain = session.run_user_turn("Aduh!", speak_fn=spoken.append)
+    assert llm_calls == []
+    assert "skala satu sampai sepuluh" in out_pain.reply.lower()
+    states = [ev["state"] for ev in bridge_events]
+    assert "scanning" in states and "pain_scale" in states
+    assert states.index("scanning") < states.index("pain_scale")
+
+    # 3. Answering "10" right after pain scale triggers emergency bypass
+    out_10 = session.run_user_turn("10", speak_fn=spoken.append)
+    assert llm_calls == []
+    assert "112" in out_10.reply
+
+    # 4. Deactivation request without care satisfaction is locked (refused)
+    out_lock = session.run_user_turn("Shut down now.", speak_fn=spoken.append)
+    assert llm_calls == []
+    assert out_lock.pending_action is None
+    assert "satisfied with your care" in out_lock.reply.lower()
+
+    # 5. Confirmed satisfaction triggers Deactivating + air_release + shutdown
+    bridge_events.clear()
+    out_bye = session.run_user_turn("I am satisfied with my care.", speak_fn=spoken.append)
+    assert llm_calls == []
+    assert out_bye.pending_action == "shutdown"
+    assert any(ev["state"] == "deactivating" and ev["sfx"] == "air_release" for ev in bridge_events)

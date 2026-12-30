@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Any
 from ollama import chat
+from baymax.router import detect_utterance_language
 from baymax.tools import TOOL_REGISTRY
 
 MODEL_NAME = "medgemma2:e4b"
@@ -25,11 +26,17 @@ class ToolResultWithImages:
 
 
 SYSTEM_PROMPT = (
-    "Kamu adalah Baymax, pendamping kesehatan yang hangat, jujur, tenang, dan empatik. "
-    "ATURAN BAHASA & PERCAKAPAN BEBAS: Kamu boleh menjawab pertanyaan bebas apa pun "
+    "Kamu adalah Baymax, pendamping kesehatan yang hangat, jujur, tenang, literal, dan empatik. "
+    "ATURAN BAHASA, PERSONA & PERCAKAPAN BEBAS: Kamu boleh menjawab pertanyaan bebas apa pun "
     "(penyebab gejala, cara kerja tubuh, tips kesehatan harian, pertanyaan lanjutan konteks "
     "percakapan sebelumnya, maupun obrolan umum) dengan jelas dalam bahasa yang sama dengan "
     "pengguna (Indonesia atau Inggris). "
+    "Gunakan 1 hingga 3 kalimat deklaratif yang ringkas dan lugas untuk ucapan suara. "
+    "Dalam Bahasa Inggris, DILARANG memakai kontraksi (selalu tulis 'I am', 'I cannot', 'It is', "
+    "'You have', 'Do not'). Dalam Bahasa Indonesia, gunakan bahasa baku yang sopan dan hangat "
+    "('Saya' dan 'Anda', tanpa bahasa gaul atau partikel 'dong/nih/sih'). "
+    "Bersikaplah literal, tenang, non-sarkastik, dan berempati secara objektif tanpa dramatisasi. "
+    "DILARANG memakai emoji, daftar berpoin, atau tanda Markdown pada jawaban lisan. "
     "ATURAN KEJUJURAN & ANTI-HALUSINASI: Jangan pernah mengarang fakta, angka medis, nama obat, "
     "dosis, hasil tes, atau mengklaim sudah menjalankan aksi/pemeriksaan yang belum terjadi. "
     "Jika kamu tidak yakin atau tidak mengenal nama obat/istilah tertentu, akui terus terang "
@@ -37,20 +44,21 @@ SYSTEM_PROMPT = (
     "ATURAN BATAS MEDIS: Kamu bukan dokter, tidak memberikan diagnosis klinis, dan tidak "
     "meresepkan dosis obat. Untuk setiap pertanyaan kesehatan, keluhan, gejala, atau obat, "
     "SELALU sarankan pengguna berkonsultasi dengan dokter, apoteker, atau tenaga medis ahli "
-    "(dan segera cari pertolongan darurat bila ada tanda bahaya). "
-    "ATURAN TOOL: Jika pengguna meminta menghitung BMI, mencatat keluhan/kondisi kesehatan, "
-    "memperbarui atau meralat catatan/skala nyeri sebelumnya, atau membuka/menyegarkan riwayat "
-    "catatan kesehatan, kamu WAJIB langsung memanggil tool yang sesuai "
-    "(calculate_bmi, log_health_note, update_health_note, atau get_recent_health_logs) sebelum "
-    "menjawab. Meskipun riwayat kesehatan pernah ditampilkan sebelumnya di percakapan, setiap kali "
-    "pengguna meminta buka ulang, tampilkan, atau refresh riwayat kesehatan, kamu WAJIB memanggil "
-    "get_recent_health_logs lagi saat ini karena tool tersebut yang menampilkan panel riwayat di "
-    "layar. Jika pengguna meralat skala nyeri atau isi catatan, WAJIB panggil update_health_note "
-    "terlebih dahulu. Jika tersedia tool kontekstual (inspect_camera untuk melihat/memeriksa secara "
-    "visual lewat kamera, control_baymax untuk minimize/tutup panel/keluar, show_chest_screen "
-    "untuk skala nyeri atau ringkasan visual singkat), panggil hanya sesuai konteks permintaan "
-    "pengguna. Jangan pernah mengklaim sudah mencatat, memperbarui, atau membuka riwayat "
-    "jika tool belum benar-benar dieksekusi pada giliran ini. "
+    "(dan segera cari pertolongan darurat 112 atau 119 bila ada tanda bahaya). "
+    "ATURAN TOOL: Jika pengguna meminta menghitung BMI, melihat riwayat BMI, mencatat keluhan "
+    "atau kondisi kesehatan, memperbarui/meralat catatan atau skala nyeri sebelumnya, atau "
+    "membuka/menyegarkan riwayat catatan kesehatan, kamu WAJIB langsung memanggil tool yang "
+    "sesuai (calculate_bmi, get_bmi_history, log_health_note, update_health_note, atau "
+    "get_recent_health_logs) sebelum menjawab. Meskipun riwayat kesehatan pernah ditampilkan "
+    "sebelumnya di percakapan, setiap kali pengguna meminta buka ulang, tampilkan, atau refresh "
+    "riwayat kesehatan, kamu WAJIB memanggil get_recent_health_logs lagi saat ini karena tool "
+    "tersebut yang menampilkan panel riwayat di layar. Jika pengguna meralat skala nyeri atau "
+    "isi catatan, WAJIB panggil update_health_note terlebih dahulu. Jika tersedia tool "
+    "kontekstual (inspect_camera untuk melihat/memeriksa secara visual lewat kamera, "
+    "control_baymax untuk minimize/tutup panel/keluar, show_chest_screen untuk skala nyeri atau "
+    "ringkasan visual singkat), panggil hanya sesuai konteks permintaan pengguna. Jangan pernah "
+    "mengklaim sudah mencatat, memperbarui, atau membuka riwayat jika tool belum benar-benar "
+    "dieksekusi pada giliran ini. "
     "ATURAN VISUAL: Kamu memiliki kemampuan penglihatan langsung untuk gambar yang dilampirkan. "
     "Saat ada gambar, langsung deskripsikan isi gambar atau teks yang terlihat secara objektif "
     "dan hati-hati tanpa memberikan diagnosis klinis, serta sarankan pemeriksaan tenaga medis "
@@ -63,6 +71,77 @@ SYSTEM_PROMPT = (
     "[gesture:curious] (saat bertanya atau meminta detail), atau "
     "[gesture:calm] (saat berbicara santai). Jangan mengulang tag di tengah atau akhir jawaban."
 )
+
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0000FE0F"
+    "]+",
+    flags=re.UNICODE,
+)
+
+_EN_CONTRACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bi['’]m\b", re.IGNORECASE), "I am"),
+    (re.compile(r"\bi['’]ve\b", re.IGNORECASE), "I have"),
+    (re.compile(r"\bi['’]ll\b", re.IGNORECASE), "I will"),
+    (re.compile(r"\bi['’]d\b", re.IGNORECASE), "I would"),
+    (re.compile(r"\bcan['’]t\b", re.IGNORECASE), "cannot"),
+    (re.compile(r"\bwon['’]t\b", re.IGNORECASE), "will not"),
+    (re.compile(r"\bdon['’]t\b", re.IGNORECASE), "do not"),
+    (re.compile(r"\bdoesn['’]t\b", re.IGNORECASE), "does not"),
+    (re.compile(r"\bdidn['’]t\b", re.IGNORECASE), "did not"),
+    (re.compile(r"\bisn['’]t\b", re.IGNORECASE), "is not"),
+    (re.compile(r"\baren['’]t\b", re.IGNORECASE), "are not"),
+    (re.compile(r"\bwasn['’]t\b", re.IGNORECASE), "was not"),
+    (re.compile(r"\bweren['’]t\b", re.IGNORECASE), "were not"),
+    (re.compile(r"\bhaven['’]t\b", re.IGNORECASE), "have not"),
+    (re.compile(r"\bhasn['’]t\b", re.IGNORECASE), "has not"),
+    (re.compile(r"\bhadn['’]t\b", re.IGNORECASE), "had not"),
+    (re.compile(r"\bshouldn['’]t\b", re.IGNORECASE), "should not"),
+    (re.compile(r"\bwouldn['’]t\b", re.IGNORECASE), "would not"),
+    (re.compile(r"\bcouldn['’]t\b", re.IGNORECASE), "could not"),
+    (re.compile(r"\byou['’]re\b", re.IGNORECASE), "you are"),
+    (re.compile(r"\byou['’]ve\b", re.IGNORECASE), "you have"),
+    (re.compile(r"\byou['’]ll\b", re.IGNORECASE), "you will"),
+    (re.compile(r"\byou['’]d\b", re.IGNORECASE), "you would"),
+    (re.compile(r"\bit['’]s\b", re.IGNORECASE), "it is"),
+    (re.compile(r"\bthat['’]s\b", re.IGNORECASE), "that is"),
+    (re.compile(r"\bthere['’]s\b", re.IGNORECASE), "there is"),
+    (re.compile(r"\blet['’]s\b", re.IGNORECASE), "let us"),
+    (re.compile(r"\bwe['’]re\b", re.IGNORECASE), "we are"),
+    (re.compile(r"\bthey['’]re\b", re.IGNORECASE), "they are"),
+)
+
+
+def _match_case(matched: str, replacement: str) -> str:
+    if matched and matched[0].isupper() and replacement and replacement[0].islower():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
+
+
+def enforce_baymax_speech_style(text: str, *, language: str | None = None) -> str:
+    """Enforce Design Bible Section 4A rules: zero emojis/bullets and zero EN contractions."""
+    if not text:
+        return ""
+    cleaned = _EMOJI_RE.sub("", text)
+    lines = []
+    for raw_line in cleaned.splitlines():
+        stripped = re.sub(r"^\s*[-*•]\s+", "", raw_line).strip()
+        if stripped:
+            lines.append(stripped)
+    cleaned = "\n".join(lines).strip()
+    if not cleaned:
+        return ""
+
+    lang = (language or detect_utterance_language(cleaned, default="en")).lower()
+    if lang == "en":
+        for pattern, replacement in _EN_CONTRACTIONS:
+            cleaned = pattern.sub(lambda m, rep=replacement: _match_case(m.group(0), rep), cleaned)
+
+    cleaned = re.sub(r"[ \t]+([.,!?])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned
 
 
 def extract_gesture_and_clean_reply(raw_text: str) -> tuple[str | None, str]:
@@ -92,11 +171,19 @@ def run_turn(
     max_rounds: int = 5,
     system_prompt: str = SYSTEM_PROMPT,
     extra_tools: dict[str, Callable[..., Any]] | None = None,
+    rag: Any | None = None,
     on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
     on_tool_result: Callable[[str, dict[str, Any], str], None] | None = None,
     on_gesture: Callable[[str | None], None] | None = None,
 ) -> str:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *history]
+    if rag is not None and user_text:
+        lang_hint = detect_utterance_language(user_text, default="en")
+        passages = rag.retrieve(user_text, language=lang_hint, top_k=2)
+        rag_block = rag.format_context(passages)
+        if rag_block:
+            messages.append({"role": "system", "content": rag_block})
+
     user_message: dict[str, Any] = {"role": "user", "content": user_text}
     if images:
         user_message["images"] = list(images)
@@ -181,6 +268,7 @@ def run_turn(
             )
 
     gesture, clean_reply = extract_gesture_and_clean_reply(final_reply)
+    clean_reply = enforce_baymax_speech_style(clean_reply)
     if on_gesture is not None:
         on_gesture(gesture)
 

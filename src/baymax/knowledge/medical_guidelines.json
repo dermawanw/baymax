@@ -1,0 +1,178 @@
+[
+  {
+    "id": "nlm-headache-en",
+    "language": "en",
+    "topic": "headache",
+    "title": "Tension Headaches and Common Triggers",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/headache.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["headache", "tension headache", "lack of sleep", "dehydration", "screen fatigue", "rest", "compress"],
+    "summary": "Common tension headaches are frequently associated with muscle tightness in the neck and shoulders, stress, dehydration, skipped meals, eye strain, or insufficient sleep. General supportive steps include resting in a quiet room, drinking water, taking breaks from screens, and applying a cool or warm compress. Seek urgent medical evaluation for a sudden severe headache, fever with stiff neck, vision changes, confusion, or head injury."
+  },
+  {
+    "id": "kemenkes-headache-id",
+    "language": "id",
+    "topic": "headache",
+    "title": "Sakit Kepala Ringan, Kurang Tidur, dan Dehidrasi",
+    "source": "Kementerian Kesehatan RI (Ayo Sehat) & MedlinePlus (NLM)",
+    "url": "https://medlineplus.gov/headache.html",
+    "license": "US Government Public Domain (NLM) / Kemenkes RI Public Educational Reference [uncertain explicit open-data license]",
+    "keywords": ["sakit kepala", "pusing", "kurang tidur", "dehidrasi", "tegang leher", "istirahat", "kompres"],
+    "summary": "Sakit kepala tegang ringan sering berkaitan dengan kurang tidur, kelelahan mata menatap layar, stres, ketegangan otot leher, atau kurang cairan. Langkah perawatan awal yang aman mencakup beristirahat di ruangan tenang, mencukupi minum air putih, dan kompres dingin atau hangat ringan. Segera periksa ke dokter atau IGD jika sakit kepala muncul mendadak sangat hebat, disertai demam dan kaku kuduk, gangguan penglihatan, kelemahan anggota tubuh, atau tidak membaik."
+  },
+  {
+    "id": "nlm-fever-en",
+    "language": "en",
+    "topic": "fever",
+    "title": "Fever General Self-Care and Warning Signs",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/fever.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["fever", "temperature", "chills", "hydration", "rest", "lukewarm compress", "doctor"],
+    "summary": "A fever is a temporary rise in body temperature, often part of the immune response to an infection. Supportive comfort measures include resting, drinking adequate fluids to prevent dehydration, wearing light clothing, and using a lukewarm compress. Consult a doctor or pharmacist before taking fever-reducing medicines, and seek prompt care for persistent high fever, difficulty breathing, confusion, rash, or stiff neck."
+  },
+  {
+    "id": "kemenkes-fever-id",
+    "language": "id",
+    "topic": "fever",
+    "title": "Penanganan Awal Demam dan Tanda Bahaya",
+    "source": "Kementerian Kesehatan RI (Ayo Sehat) & MedlinePlus (NLM)",
+    "url": "https://ayosehat.kemkes.go.id/",
+    "license": "Kemenkes RI Public Educational Reference [uncertain explicit open-data license]",
+    "keywords": ["demam", "suhu tubuh", "panas", "menggigil", "minum air", "kompres hangat", "dokter"],
+    "summary": "Demam merupakan respons alami tubuh terhadap infeksi atau peradangan. Langkah pendukung awal meliputi istirahat cukup, memperbanyak minum air putih atau cairan elektrolit untuk mencegah dehidrasi, mengenakan pakaian tipis, dan kompres air hangat pada lipatan tubuh. Konsultasikan ke dokter atau apoteker sebelum mengonsumsi obat penurun panas, dan segera periksa bila demam berlangsung lebih dari tiga hari, sangat tinggi, atau disertai sesak napas, kejang, ruam, atau lemas berat."
+  },
+  {
+    "id": "who-bmi-en",
+    "language": "en",
+    "topic": "bmi",
+    "title": "Adult Body Mass Index (BMI) Screening Categories",
+    "source": "World Health Organization (WHO)",
+    "url": "https://www.who.int/news-room/fact-sheets/detail/obesity-and-overweight",
+    "license": "CC BY-NC-SA 3.0 IGO (WHO)",
+    "keywords": ["bmi", "body mass index", "weight", "height", "underweight", "normal", "overweight", "obese"],
+    "summary": "For adults, WHO general BMI screening thresholds are underweight below 18.5 kg/m^2, normal range 18.5 to 24.9 kg/m^2, overweight 25.0 to 29.9 kg/m^2, and obesity 30.0 kg/m^2 or higher. BMI is a general screening indicator and does not directly measure body fat percentage, muscle mass, or overall metabolic health. Discuss personalized nutrition or weight goals with a doctor or registered dietitian."
+  },
+  {
+    "id": "who-bmi-id",
+    "language": "id",
+    "topic": "bmi",
+    "title": "Memahami Kategori Indeks Massa Tubuh (BMI) Dewasa",
+    "source": "World Health Organization (WHO) & Kementerian Kesehatan RI",
+    "url": "https://www.who.int/news-room/fact-sheets/detail/obesity-and-overweight",
+    "license": "CC BY-NC-SA 3.0 IGO (WHO)",
+    "keywords": ["bmi", "imt", "indeks massa tubuh", "berat badan", "tinggi badan", "normal", "overweight", "obesitas"],
+    "summary": "Secara umum menurut ambang skrining dewasa WHO, BMI di bawah 18,5 tergolong berat badan kurang, 18,5 hingga 24,9 tergolong normal, 25,0 hingga 29,9 tergolong berat badan berlebih, dan 30,0 ke atas tergolong obesitas. BMI hanyalah indikator skrining awal dan tidak mengukur komposisi otot atau lemak tubuh secara langsung. Konsultasikan rencana gizi atau berat badan Anda dengan dokter atau ahli gizi."
+  },
+  {
+    "id": "nlm-respiratory-en",
+    "language": "en",
+    "topic": "respiratory",
+    "title": "Cough, Sore Throat, and Mild Breathing Discomfort",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/cough.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["cough", "sore throat", "cold", "breathing discomfort", "warm water", "hydration", "rest"],
+    "summary": "Mild cough or throat irritation is commonly linked to viral respiratory infections, dry air, or mild irritation. Supportive comfort steps include drinking warm fluids, staying hydrated, resting, and avoiding smoke or airborne irritants. Pain when breathing, persistent cough, wheezing, or worsening shortness of breath requires evaluation by a healthcare professional or urgent emergency care if severe."
+  },
+  {
+    "id": "kemenkes-respiratory-id",
+    "language": "id",
+    "topic": "respiratory",
+    "title": "Batuk, Radang Tenggorokan, dan Nyeri Ringan Saat Bernapas",
+    "source": "Kementerian Kesehatan RI & MedlinePlus (NLM)",
+    "url": "https://medlineplus.gov/cough.html",
+    "license": "US Government Public Domain (NLM) / Kemenkes RI Public Educational Reference [uncertain explicit open-data license]",
+    "keywords": ["batuk", "tenggorokan", "pilek", "bernapas", "bernafas", "sakit saat bernapas", "air hangat", "istirahat"],
+    "summary": "Batuk ringan atau ketidaknyamanan saluran napas sering dipicu oleh infeksi virus ringan, udara kering, atau iritasi. Langkah awal yang aman adalah istirahat cukup, minum air hangat, duduk dalam posisi nyaman, dan menghindari asap rokok atau debu. Nyeri saat bernapas dapat memiliki penyebab beragam mulai dari ketegangan otot hingga infeksi paru, sehingga Anda disarankan berkonsultasi ke dokter atau segera ke IGD bila muncul sesak napas berat."
+  },
+  {
+    "id": "nlm-emergency-redflags-en",
+    "language": "en",
+    "topic": "emergency_red_flags",
+    "title": "Recognizing Emergency Warning Signs",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/ency/article/000015.htm",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["emergency", "chest pain", "stroke", "fainting", "bleeding", "shortness of breath", "112", "119"],
+    "summary": "Warning signs requiring immediate emergency medical care include chest pain or pressure, severe difficulty breathing, sudden facial drooping or arm weakness or slurred speech, fainting or unresponsiveness, uncontrolled bleeding, or severe sudden pain. Call local emergency services (112 or 119) or proceed to the nearest emergency room immediately."
+  },
+  {
+    "id": "kemenkes-emergency-redflags-id",
+    "language": "id",
+    "topic": "emergency_red_flags",
+    "title": "Mengenali Tanda Kegawatdaruratan Medis",
+    "source": "Kementerian Kesehatan RI (Layanan 119) & MedlinePlus (NLM)",
+    "url": "https://ayosehat.kemkes.go.id/",
+    "license": "Kemenkes RI Public Educational Reference [uncertain explicit open-data license]",
+    "keywords": ["darurat", "igd", "nyeri dada", "stroke", "pingsan", "perdarahan", "sesak napas", "112", "119"],
+    "summary": "Tanda bahaya yang memerlukan penanganan darurat segera mencakup nyeri atau rasa tertekan di dada, sesak napas berat, gejala stroke seperti wajah mencong atau bicara pelo, pingsan, perdarahan yang tidak berhenti, dan nyeri ekstrem skala sembilan atau sepuluh. Segera hubungi layanan darurat 112 atau 119 atau menuju IGD terdekat."
+  },
+  {
+    "id": "who-stress-breathing-en",
+    "language": "en",
+    "topic": "stress_relaxation",
+    "title": "Stress Support and Slow Breathing Exercises",
+    "source": "World Health Organization (WHO)",
+    "url": "https://www.who.int/publications/i/item/9789240003927",
+    "license": "CC BY-NC-SA 3.0 IGO (WHO)",
+    "keywords": ["stress", "anxiety", "overwhelmed", "breathing exercise", "relaxation", "calm", "sleep", "mental health"],
+    "summary": "WHO self-help guidance for managing stress highlights grounding techniques, slow paced breathing (inhale slowly for four seconds, hold briefly, exhale gently for six seconds), regular sleep routines, and reaching out to trusted friends, family, or a qualified health professional when distress persists."
+  },
+  {
+    "id": "who-stress-breathing-id",
+    "language": "id",
+    "topic": "stress_relaxation",
+    "title": "Dukungan Stres dan Latihan Pernapasan Lambat",
+    "source": "World Health Organization (WHO)",
+    "url": "https://www.who.int/publications/i/item/9789240003927",
+    "license": "CC BY-NC-SA 3.0 IGO (WHO)",
+    "keywords": ["stres", "cemas", "lelah mental", "latihan napas", "relaksasi", "tenang", "tidur", "kesehatan mental"],
+    "summary": "Panduan manajemen stres WHO menganjurkan teknik pernapasan lambat teratur (tarik napas perlahan empat detik, hembuskan lembut enam detik), menjaga pola tidur cukup, serta berbicara dengan orang terdekat atau tenaga kesehatan jiwa profesional bila rasa cemas atau tertekan terus berlanjut."
+  },
+  {
+    "id": "nlm-medication-safety-en",
+    "language": "en",
+    "topic": "medication_safety",
+    "title": "Safe Medication Use and Pharmacist Consultation",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/medicines.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["medicine", "medication", "drug", "dosage", "prescription", "side effect", "pharmacist"],
+    "summary": "Safe medication use depends on individual medical history, allergies, age, and potential drug interactions. Never adjust or stop prescribed medications on your own, and verify appropriate medication choices and exact dosages directly with a licensed doctor or pharmacist."
+  },
+  {
+    "id": "kemenkes-medication-safety-id",
+    "language": "id",
+    "topic": "medication_safety",
+    "title": "Keamanan Penggunaan Obat dan Konsultasi Apoteker",
+    "source": "Kementerian Kesehatan RI & MedlinePlus (NLM)",
+    "url": "https://medlineplus.gov/medicines.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["obat", "dosis", "resep", "efek samping", "alergi obat", "apoteker", "dokter"],
+    "summary": "Pemilihan obat dan dosis yang aman sangat bergantung pada usia, riwayat alergi, kondisi organ, serta interaksi dengan obat lain. Jangan menghentikan atau mengubah dosis obat resep tanpa arahan dokter, dan selalu verifikasi keamanan serta dosis obat bersama dokter atau apoteker."
+  },
+  {
+    "id": "nlm-hydration-fatigue-en",
+    "language": "en",
+    "topic": "hydration_fatigue",
+    "title": "Hydration, Fatigue, and Muscle Soreness Recovery",
+    "source": "MedlinePlus (U.S. National Library of Medicine)",
+    "url": "https://medlineplus.gov/dehydration.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["dehydration", "water", "fatigue", "tired", "sore", "muscle ache", "rest", "sleep"],
+    "summary": "Mild dehydration and insufficient rest commonly contribute to fatigue, lightheadedness, and mild muscle soreness. Helpful everyday steps include sipping water steadily, taking gentle rest breaks, and maintaining consistent sleep. Seek medical advice if dizziness, weakness, or muscle pain persists or worsens."
+  },
+  {
+    "id": "kemenkes-hydration-fatigue-id",
+    "language": "id",
+    "topic": "hydration_fatigue",
+    "title": "Hidrasi, Kelelahan, dan Pemulihan Nyeri Otot Ringan",
+    "source": "Kementerian Kesehatan RI & MedlinePlus (NLM)",
+    "url": "https://medlineplus.gov/dehydration.html",
+    "license": "US Government Public Domain (NLM)",
+    "keywords": ["dehidrasi", "air putih", "lelah", "lemas", "pegal", "nyeri otot", "istirahat", "tidur"],
+    "summary": "Kekurangan cairan dan waktu istirahat sering memicu rasa lelah, kepala terasa ringan, serta pegal otot ringan. Langkah harian yang membantu adalah minum air putih secara bertahap, beristirahat sejenak, dan menjaga kualitas tidur. Konsultasikan ke dokter apabila rasa lemas, pusing, atau nyeri otot berlangsung lama atau makin berat."
+  }
+]

@@ -414,5 +414,49 @@ def test_gesture_and_summary_chest_screen_sanitization_and_lifecycle():
     assert ctrl.to_snapshot()["gesture"] is None
 
 
+def test_state_supports_all_10_canon_states_and_5_canon_chest_modes():
+    from baymax.state import sanitize_chest_screen
+
+    for member in (
+        BaymaxState.IDLE,
+        BaymaxState.WAKE,
+        BaymaxState.LISTENING,
+        BaymaxState.SCANNING,
+        BaymaxState.PAIN_SCALE,
+        BaymaxState.SPEAKING,
+        BaymaxState.EMPATHY,
+        BaymaxState.CONFUSED,
+        BaymaxState.LOW_BATTERY,
+        BaymaxState.DEACTIVATING,
+    ):
+        assert isinstance(member.value, str)
+
+    assert sanitize_chest_screen({"mode": "BODY_SCAN"}) == {"mode": "BODY_SCAN"}
+    assert sanitize_chest_screen({"mode": "PAIN_SCALE", "pain_scale": 6}) == {
+        "mode": "PAIN_SCALE",
+        "pain_scale": 6,
+    }
+    assert sanitize_chest_screen(
+        {
+            "mode": "MEDICAL_DATA",
+            "alert": True,
+            "title": "DARURAT MEDIS",
+            "points": ["Hubungi 112 atau 119"],
+        }
+    ) == {
+        "mode": "MEDICAL_DATA",
+        "alert": True,
+        "title": "DARURAT MEDIS",
+        "points": ["Hubungi 112 atau 119"],
+    }
+    assert sanitize_chest_screen(
+        {"mode": "MEDIA_GUIDE", "title": "Latihan Napas", "guide_id": "breathing"}
+    ) == {
+        "mode": "MEDIA_GUIDE",
+        "title": "Latihan Napas",
+        "guide_id": "breathing",
+    }
+
+
 
 

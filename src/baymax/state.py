@@ -9,10 +9,17 @@ import time
 
 class BaymaxState(str, Enum):
     IDLE = "idle"
+    WAKE = "wake"
     LISTENING = "listening"
     LOOKING = "looking"
+    SCANNING = "scanning"
+    PAIN_SCALE = "pain_scale"
     THINKING = "thinking"
     SPEAKING = "speaking"
+    EMPATHY = "empathy"
+    CONFUSED = "confused"
+    LOW_BATTERY = "low_battery"
+    DEACTIVATING = "deactivating"
     ERROR = "error"
 
 
@@ -59,14 +66,23 @@ def sanitize_chest_screen(payload: dict[str, object] | None) -> dict[str, object
     raw_mode = payload.get("mode")
     if not isinstance(raw_mode, str):
         return None
-    mode = raw_mode.strip().lower()
+    mode_raw = raw_mode.strip()
+    mode = mode_raw.lower()
+    if mode in {"off"}:
+        return {"mode": "OFF"}
+    if mode in {"body_scan"}:
+        out: dict[str, object] = {"mode": "BODY_SCAN"}
+        if isinstance(payload.get("target_region"), str) and str(payload["target_region"]).strip():
+            out["target_region"] = str(payload["target_region"]).strip()[:32]
+        return out
     if mode in {"scan", "error", "wave"}:
         return {"mode": mode}
 
     if mode == "pain_scale":
+        canon_key = "PAIN_SCALE" if mode_raw == "PAIN_SCALE" else "pain_scale"
         raw_pain = payload.get("pain_scale")
         if raw_pain is None:
-            return {"mode": "pain_scale", "pain_scale": None}
+            return {"mode": canon_key, "pain_scale": None}
         if isinstance(raw_pain, bool):
             return None
         try:
@@ -75,7 +91,7 @@ def sanitize_chest_screen(payload: dict[str, object] | None) -> dict[str, object
             return None
         if not math.isfinite(pain_float):
             return None
-        return {"mode": "pain_scale", "pain_scale": max(0, min(10, int(pain_float)))}
+        return {"mode": canon_key, "pain_scale": max(0, min(10, int(pain_float)))}
 
     if mode == "bmi":
         raw_bmi = payload.get("bmi")
@@ -90,7 +106,8 @@ def sanitize_chest_screen(payload: dict[str, object] | None) -> dict[str, object
         unit = str(payload.get("unit") or "kg/m^2").strip()[:24] or "kg/m^2"
         return {"mode": "bmi", "bmi": round(bmi_val, 2), "unit": unit}
 
-    if mode == "summary":
+    if mode in {"summary", "medical_data"}:
+        canon_key = "MEDICAL_DATA" if mode == "medical_data" else "summary"
         title = str(payload.get("title") or "").strip()[:48]
         raw_points = payload.get("points")
         points: list[str] = []
@@ -108,7 +125,15 @@ def sanitize_chest_screen(payload: dict[str, object] | None) -> dict[str, object
                 break
         if not title and not points:
             return None
-        return {"mode": "summary", "title": title or "Summary", "points": points}
+        res: dict[str, object] = {"mode": canon_key, "title": title or "Summary", "points": points}
+        if payload.get("alert") is True:
+            res["alert"] = True
+        return res
+
+    if mode == "media_guide":
+        title = str(payload.get("title") or "Care Guide").strip()[:48] or "Care Guide"
+        guide_id = str(payload.get("guide_id") or "breathing").strip().lower()[:32] or "breathing"
+        return {"mode": "MEDIA_GUIDE", "title": title, "guide_id": guide_id}
 
     return None
 
