@@ -4,6 +4,18 @@ import struct
 
 GLB_PATH = Path(__file__).resolve().parents[1] / "src" / "baymax" / "web" / "assets" / "baymax.glb"
 EXPECTED_CLIPS = {"Idle", "Listening", "Looking", "Thinking", "Speaking", "Error"}
+EXPECTED_CANON_10_CLIPS = {
+    "Idle",
+    "Wake",
+    "Listening",
+    "Scanning",
+    "PainScale",
+    "Speaking",
+    "Empathy",
+    "Confused",
+    "LowBattery",
+    "Deactivating",
+}
 EXPECTED_GESTURE_CLIPS = {
     "Gesture_Wave",
     "Gesture_Explain",
@@ -45,7 +57,17 @@ def test_baymax_glb_exists_within_budget_and_contains_rig_and_all_state_clips():
 
     clip_names = {anim.get("name") for anim in gltf.get("animations", [])}
     assert EXPECTED_CLIPS.issubset(clip_names)
+    assert EXPECTED_CANON_10_CLIPS.issubset(clip_names)
     assert EXPECTED_GESTURE_CLIPS.issubset(clip_names)
+
+    # Design Bible Section 1C: MAT_Baymax_Vinyl albedo <= 0.88 on linear/sRGB channels
+    vinyl_mats = [
+        m for m in gltf.get("materials", [])
+        if m.get("name") in {"MAT_Baymax_Vinyl", "Vinyl_White"}
+    ]
+    assert len(vinyl_mats) >= 1
+    base_color = vinyl_mats[0].get("pbrMetallicRoughness", {}).get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+    assert max(base_color[:3]) <= 0.89, f"Vinyl baseColor exceeds Design Bible 0.88 cap: {base_color}"
 
     # Verify Baymax stands upright and grounded near Y=0 (glTF is Y-up after Blender Z-up export).
     y_mins = [

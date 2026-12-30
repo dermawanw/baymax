@@ -6,8 +6,8 @@
  */
 
 :root {
-  --studio-top: #F3F5F8;
-  --studio-floor: #E5EAF1;
+  --studio-top: #F4F6F9;
+  --studio-floor: #E8EDF4;
   --surface: #FFFFFF;
   --surface-subtle: #F8F9FA;
   --ink-primary: #1A1D21;
@@ -270,37 +270,49 @@ input:focus-visible {
   color: var(--ink-secondary);
 }
 
+.status-bar[data-state="wake"] .state-dot,
 .status-bar[data-state="listening"] .state-dot,
+.status-bar[data-state="pain_scale"] .state-dot,
+.status-bar[data-state="empathy"] .state-dot,
 .status-bar[data-state="speaking"] .state-dot {
   background: var(--teal);
 }
 
+.status-bar[data-state="wake"] .state-label,
 .status-bar[data-state="listening"] .state-label,
+.status-bar[data-state="pain_scale"] .state-label,
+.status-bar[data-state="empathy"] .state-label,
 .status-bar[data-state="speaking"] .state-label {
   color: var(--teal);
 }
 
-.status-bar[data-state="looking"] .state-dot {
+.status-bar[data-state="looking"] .state-dot,
+.status-bar[data-state="scanning"] .state-dot {
   background: var(--amber);
 }
 
-.status-bar[data-state="looking"] .state-label {
+.status-bar[data-state="looking"] .state-label,
+.status-bar[data-state="scanning"] .state-label {
   color: var(--amber-text);
 }
 
-.status-bar[data-state="thinking"] .state-dot {
+.status-bar[data-state="thinking"] .state-dot,
+.status-bar[data-state="confused"] .state-dot {
   background: var(--ink-primary);
 }
 
-.status-bar[data-state="thinking"] .state-label {
+.status-bar[data-state="thinking"] .state-label,
+.status-bar[data-state="confused"] .state-label {
   color: var(--ink-primary);
 }
 
-.status-bar[data-state="error"] .state-dot {
+.status-bar[data-state="error"] .state-dot,
+.status-bar[data-state="low_battery"] .state-dot {
   background: var(--coral);
 }
 
-.status-bar[data-state="error"] .state-label {
+.status-bar[data-state="error"] .state-label,
+.status-bar[data-state="low_battery"] .state-label {
   color: var(--coral-text);
 }
 

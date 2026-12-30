@@ -80,27 +80,27 @@ def create_materials() -> dict[str, bpy.types.Material]:
 
     return {
         "vinyl": make_mat(
-            "Vinyl_White",
-            (0.955, 0.962, 0.975, 1.0),
-            roughness=0.28,
-            coat_weight=0.30,
-            coat_roughness=0.22,
-            sheen_weight=0.10,
-            subsurface_weight=0.04,
+            "MAT_Baymax_Vinyl",
+            (0.86, 0.86, 0.88, 1.0),
+            roughness=0.27,
+            coat_weight=0.35,
+            coat_roughness=0.15,
+            sheen_weight=0.08,
+            subsurface_weight=0.12,
         ),
         "patch": make_mat(
-            "Vinyl_Patch",
-            (0.79, 0.765, 0.775, 1.0),
-            roughness=0.38,
+            "MAT_Baymax_Panel_Accent",
+            (0.80, 0.78, 0.79, 1.0),
+            roughness=0.32,
             coat_weight=0.12,
-            coat_roughness=0.32,
+            coat_roughness=0.28,
         ),
         "eye": make_mat(
-            "Eye_Black",
-            (0.008, 0.009, 0.011, 1.0),
-            roughness=0.22,
-            coat_weight=0.18,
-            coat_roughness=0.18,
+            "MAT_Baymax_Eyes",
+            (0.01, 0.01, 0.01, 1.0),
+            roughness=0.17,
+            coat_weight=0.20,
+            coat_roughness=0.16,
         ),
         "seam": make_mat(
             "Seam_Line",
@@ -110,7 +110,7 @@ def create_materials() -> dict[str, bpy.types.Material]:
         # Transparent placeholder material replaced at runtime by Three.js backlit CanvasTexture
         "screen": make_mat(
             "ChestScreen_Mat",
-            (1.0, 0.995, 0.97, 1.0),
+            (1.0, 0.976, 0.933, 1.0),
             roughness=0.5,
             alpha=0.0,
         ),
@@ -1015,8 +1015,16 @@ def _fingers_pose(
     }
 
 
-def _key_blink_frames(arm_obj: bpy.types.Object, blink_frames: list[int], end_frame: int) -> None:
-    """Key crisp 6-frame eye blinks independently so body sway/wave loops stay evenly spaced."""
+def _key_blink_frames(
+    arm_obj: bpy.types.Object,
+    blink_frames: list[int],
+    end_frame: int,
+    *,
+    rest_scale_y: float = 1.0,
+    closed_scale_y: float = 0.05,
+    half_width: int = 3,
+) -> None:
+    """Key crisp vertical eye blinks (scale Y -> 0.05) per Design Bible Section 2A."""
     eye_bones = ("EyeBlink_L", "EyeBlink_R")
 
     def set_eyes(frame: int, scale_y: float) -> None:
@@ -1025,12 +1033,12 @@ def _key_blink_frames(arm_obj: bpy.types.Object, blink_frames: list[int], end_fr
             pb.scale = (1.0, scale_y, 1.0)
             pb.keyframe_insert(data_path="scale", frame=frame)
 
-    set_eyes(1, 1.0)
+    set_eyes(1, rest_scale_y)
     for bf in blink_frames:
-        set_eyes(max(2, bf - 3), 1.0)
-        set_eyes(bf, 0.08)
-        set_eyes(min(end_frame - 1, bf + 3), 1.0)
-    set_eyes(end_frame, 1.0)
+        set_eyes(max(2, bf - half_width), rest_scale_y)
+        set_eyes(bf, closed_scale_y)
+        set_eyes(min(end_frame - 1, bf + half_width), rest_scale_y)
+    set_eyes(end_frame, rest_scale_y)
 
 
 def build_animations(arm_obj: bpy.types.Object) -> None:
@@ -1070,13 +1078,22 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
         end_frame: int,
         keyframes: list[tuple[int, dict[str, dict[str, tuple[float, float, float]]]]],
         blink_frames: list[int] | None = None,
+        *,
+        eye_rest_scale_y: float = 1.0,
+        blink_half_width: int = 3,
     ) -> None:
         action = bpy.data.actions.new(name=name)
         action.use_fake_user = True
         arm_obj.animation_data.action = action
         for frame, pose in keyframes:
             _key_bones(arm_obj, frame, pose, animated_bones)
-        _key_blink_frames(arm_obj, blink_frames or [], end_frame)
+        _key_blink_frames(
+            arm_obj,
+            blink_frames or [],
+            end_frame,
+            rest_scale_y=eye_rest_scale_y,
+            half_width=blink_half_width,
+        )
 
         track = arm_obj.animation_data.nla_tracks.new()
         track.name = name
@@ -1638,6 +1655,173 @@ def build_animations(arm_obj: bpy.types.Object) -> None:
             (120, curious_a),
         ],
         blink_frames=[74],
+    )
+
+    # --- Design Bible Section 2B: Complete 10-State Canon Clips ---
+
+    # 12. Wake (27 frames = 0.9s): head aligns to camera, shoulders perk 1-2cm, 2deg lean, confirm blink
+    wake_start = {
+        "Spine": {"rot": (0.0, 0.0, 0.0), "scale": (1.0, 1.0, 1.0)},
+        "Chest": {"rot": (0.0, 0.0, 0.0)},
+        "Head": {"rot": (-2.0, 3.0, 2.0)},
+        "Shoulder_L": {"loc": (0.0, 0.0, 0.0)},
+        "Shoulder_R": {"loc": (0.0, 0.0, 0.0)},
+    }
+    wake_perk = {
+        "Spine": {"rot": (2.0, 0.0, 0.0), "scale": (1.016, 1.008, 1.016)},
+        "Chest": {"rot": (1.2, 0.0, 0.0), "scale": (1.014, 1.008, 1.014)},
+        "Head": {"rot": (0.0, 0.0, 0.0)},
+        "Shoulder_L": {"loc": (0.0, 0.015, 0.0), "rot": (0.0, 0.0, 3.5)},
+        "Shoulder_R": {"loc": (0.0, 0.015, 0.0), "rot": (0.0, 0.0, -3.5)},
+        "UpperArm_L": {"rot": (4.0, 0.0, 4.0)},
+        "UpperArm_R": {"rot": (4.0, 0.0, -4.0)},
+    }
+    make_clip(
+        "Wake",
+        27,
+        [(1, wake_start), (14, wake_perk), (27, wake_perk)],
+        blink_frames=[14],
+        blink_half_width=2,
+    )
+
+    # 13. Scanning (66 frames = 2.2s): vertical head sweep +8 -> -10 -> 0, ZERO blinks, hands raised +8deg
+    scan_hands = {
+        "Spine": {"rot": (0.5, 0.0, 0.0), "scale": (1.010, 1.004, 1.010)},
+        "Chest": {"rot": (0.0, 0.0, 0.0)},
+        "UpperArm_L": {"rot": (10.0, -6.0, 6.0)},
+        "Forearm_L": {"rot": (18.0, -8.0, 2.0)},
+        "UpperArm_R": {"rot": (10.0, 6.0, -6.0)},
+        "Forearm_R": {"rot": (18.0, 8.0, -2.0)},
+    }
+    make_clip(
+        "Scanning",
+        66,
+        [
+            (1, _merge_poses(scan_hands, {"Head": {"rot": (-8.0, 0.0, 0.0)}})),
+            (33, _merge_poses(scan_hands, {"Head": {"rot": (10.0, 0.0, 0.0)}})),
+            (66, _merge_poses(scan_hands, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+        ],
+        blink_frames=[],  # Section 2B: zero blinks during vertical sensor sweep
+    )
+
+    # 14. PainScale (90 frames = 3.0s): head dip -4deg then gaze forward, proud chest presenting display
+    pain_proud = {
+        "Spine": {"rot": (-1.5, 0.0, 0.0), "scale": (1.018, 1.008, 1.018)},
+        "Chest": {"rot": (-2.0, 0.0, 0.0), "scale": (1.016, 1.008, 1.016)},
+        "UpperArm_L": {"rot": (2.0, 0.0, 3.0)},
+        "UpperArm_R": {"rot": (2.0, 0.0, -3.0)},
+    }
+    make_clip(
+        "PainScale",
+        90,
+        [
+            (1, _merge_poses(pain_proud, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+            (22, _merge_poses(pain_proud, {"Head": {"rot": (4.0, 0.0, 0.0)}})),
+            (54, _merge_poses(pain_proud, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+            (90, _merge_poses(pain_proud, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+        ],
+        blink_frames=[46],
+        blink_half_width=4,
+    )
+
+    # 15. Empathy (120 frames = 4.0s): roll -10, pitch -5, slow 0.35s blink, open gentle hug +28deg, lean +4deg
+    empathy_a = _merge_poses(
+        {
+            "Spine": {"rot": (4.0, 0.0, 0.0), "scale": (1.015, 1.007, 1.015)},
+            "Chest": {"rot": (2.5, 0.0, 0.0), "scale": (1.014, 1.007, 1.014)},
+            "Head": {"rot": (5.0, 0.0, -10.0)},
+            "UpperArm_L": {"rot": (28.0, -14.0, 14.0)},
+            "Forearm_L": {"rot": (34.0, -18.0, -4.0)},
+            "UpperArm_R": {"rot": (28.0, 14.0, -14.0)},
+            "Forearm_R": {"rot": (34.0, 18.0, 4.0)},
+        },
+        _fingers_pose("L", thumb=(10.0, 0.0, 10.0), index=(0.0, 0.0, 10.0), middle=(0.0, 0.0, 8.0), ring=(0.0, 0.0, 6.0)),
+        _fingers_pose("R", thumb=(10.0, 0.0, -10.0), index=(0.0, 0.0, -10.0), middle=(0.0, 0.0, -8.0), ring=(0.0, 0.0, -6.0)),
+    )
+    empathy_b = _merge_poses(
+        empathy_a,
+        {
+            "Spine": {"rot": (0.8, 0.0, 0.0), "scale": (1.022, 1.010, 1.022)},
+            "Head": {"rot": (1.0, 0.0, 1.5)},
+        },
+    )
+    make_clip(
+        "Empathy",
+        120,
+        [(1, empathy_a), (61, empathy_b), (120, empathy_a)],
+        blink_frames=[56],
+        blink_half_width=5,
+    )
+
+    # 16. Confused (72 frames = 2.4s): sharp roll +16deg (0.5s), frozen static torso (1.0s), return (0.7s), double blink
+    confused_base = _merge_poses(
+        {
+            "Spine": {"rot": (0.0, 0.0, 0.0), "scale": (1.008, 1.004, 1.008)},
+            "Chest": {"rot": (0.0, 0.0, 0.0)},
+            "UpperArm_L": {"rot": (3.0, 0.0, 3.0)},
+            "UpperArm_R": {"rot": (3.0, 0.0, -3.0)},
+        },
+        _fingers_pose("L", thumb=(4.0, 0.0, -4.0), index=(8.0, 0.0, -6.0), middle=(8.0, 0.0, -6.0), ring=(8.0, 0.0, -6.0)),
+        _fingers_pose("R", thumb=(4.0, 0.0, 4.0), index=(8.0, 0.0, 6.0), middle=(8.0, 0.0, 6.0), ring=(8.0, 0.0, 6.0)),
+    )
+    make_clip(
+        "Confused",
+        72,
+        [
+            (1, _merge_poses(confused_base, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+            (15, _merge_poses(confused_base, {"Head": {"rot": (1.5, 0.0, 16.0)}})),
+            (48, _merge_poses(confused_base, {"Head": {"rot": (1.5, 0.0, 16.0)}})),
+            (72, _merge_poses(confused_base, {"Head": {"rot": (0.0, 0.0, 0.0)}})),
+        ],
+        blink_frames=[24, 38],
+        blink_half_width=2,
+    )
+
+    # 17. LowBattery (120 frames = 4.0s): drooped head pitch -15, roll +12, half-closed eyes, torso scale Y -4%
+    low_a = {
+        "Spine": {"rot": (3.0, 0.0, 2.0), "scale": (1.020, 0.960, 1.020)},
+        "Chest": {"rot": (3.0, 0.0, 2.0), "scale": (1.015, 0.965, 1.015)},
+        "Head": {"rot": (15.0, 0.0, 12.0)},
+        "UpperArm_L": {"rot": (4.0, 0.0, 2.0)},
+        "UpperArm_R": {"rot": (4.0, 0.0, -2.0)},
+    }
+    low_b = {
+        "Spine": {"rot": (4.5, 0.0, 3.0), "scale": (1.026, 0.954, 1.026)},
+        "Chest": {"rot": (4.0, 0.0, 2.5), "scale": (1.020, 0.960, 1.020)},
+        "Head": {"rot": (18.0, 0.0, 13.5)},
+        "UpperArm_L": {"rot": (5.0, 0.0, 1.5)},
+        "UpperArm_R": {"rot": (5.0, 0.0, -1.5)},
+    }
+    make_clip(
+        "LowBattery",
+        120,
+        [(1, low_a), (61, low_b), (120, low_a)],
+        blink_frames=[70],
+        eye_rest_scale_y=0.55,
+        blink_half_width=6,
+    )
+
+    # 18. Deactivating (78 frames = 2.6s): 0.5s long blink -> head lowers -8deg, shoulders relax, subtle deflate
+    deact_start = {
+        "Spine": {"rot": (0.0, 0.0, 0.0), "scale": (1.012, 1.006, 1.012)},
+        "Chest": {"rot": (0.0, 0.0, 0.0), "scale": (1.010, 1.005, 1.010)},
+        "Head": {"rot": (0.0, 0.0, 0.0)},
+    }
+    deact_end = {
+        "Spine": {"rot": (2.0, 0.0, 0.0), "scale": (0.988, 0.972, 0.988)},
+        "Chest": {"rot": (2.0, 0.0, 0.0), "scale": (0.988, 0.975, 0.988)},
+        "Head": {"rot": (8.0, 0.0, 0.0)},
+        "Shoulder_L": {"loc": (0.0, -0.014, 0.0)},
+        "Shoulder_R": {"loc": (0.0, -0.014, 0.0)},
+        "UpperArm_L": {"rot": (2.0, 0.0, 1.0)},
+        "UpperArm_R": {"rot": (2.0, 0.0, -1.0)},
+    }
+    make_clip(
+        "Deactivating",
+        78,
+        [(1, deact_start), (24, deact_start), (66, deact_end), (78, deact_end)],
+        blink_frames=[18],
+        blink_half_width=7,
     )
 
     arm_obj.animation_data.action = None

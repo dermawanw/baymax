@@ -212,11 +212,29 @@ def test_web_bundle_meets_accessibility_offline_gpu_and_clip_contracts():
     backdrop_matches = re.findall(r"(?<!-)\bbackdrop-filter\s*:", css)
     assert len(backdrop_matches) <= 2
 
-    # Low-power GPU, bridge API, all 6 state clips, Escape handling, resilient fallback
+    # Low-power GPU, bridge API, all 10 canon + 6 legacy state clips, 1024px chest, #F4F6F9 bg
     assert '"low-power"' in js or "'low-power'" in js
     assert "window.baymaxUI" in js
-    for clip in ("Idle", "Listening", "Looking", "Thinking", "Speaking", "Error"):
-        assert clip in js
+    for clip in (
+        "Idle",
+        "Wake",
+        "Listening",
+        "Scanning",
+        "PainScale",
+        "Speaking",
+        "Empathy",
+        "Confused",
+        "LowBattery",
+        "Deactivating",
+        "Looking",
+        "Thinking",
+        "Error",
+    ):
+        assert clip in js, f"Missing clip mapping for {clip}"
+    assert "CHEST_TEX_SIZE = 1024" in js
+    assert "0xf4f6f9" in js.lower() or "#f4f6f9" in css.lower()
+    assert "BODY_SCAN" in js and "PAIN_SCALE" in js and "MEDICAL_DATA" in js and "MEDIA_GUIDE" in js
+    assert "WebSocket" in js
     assert "Escape" in js
     assert "No health logs recorded yet." in html
     assert "Loading health history..." in html
@@ -388,8 +406,9 @@ def test_web_app_keeps_chest_blank_on_thinking_supports_summary_gestures_and_inl
     assert 'uiState.state === "looking" || uiState.state === "thinking"' not in js
     assert 'if (uiState.state === "listening") {\n    return { mode: "wave" };' not in js
 
-    # Supports contextual summary card, all 5 conversational gestures, one-shot transitions, and inline chat bridge.
-    assert 'mode === "summary"' in js
+    # Supports contextual summary/MEDICAL_DATA card, all 5 conversational gestures, one-shot transitions, and inline chat bridge.
+    assert 'low === "summary"' in js or 'mode === "summary"' in js
+    assert 'mode === "MEDICAL_DATA"' in js
     for clip in (
         "Gesture_Wave",
         "Gesture_Explain",

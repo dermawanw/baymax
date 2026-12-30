@@ -3,15 +3,25 @@ import { GLTFLoader } from "./vendor/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/RoomEnvironment.js";
 
 const PAGE_SIZE = 4;
-const CHEST_TEX_SIZE = 512;
+const CHEST_TEX_SIZE = 1024;
+const CHEST_BASE_SIZE = 512;
 
+// Design Bible Section 2B: All 10 Canon Animation States + legacy aliases
 const STATE_META = {
-  idle: { label: "Standby", clip: "Idle", ringColor: 0x9aa6b4, ringOpacity: 0.18 },
-  listening: { label: "Listening", clip: "Listening", ringColor: 0x0f766e, ringOpacity: 0.42 },
-  looking: { label: "Looking", clip: "Looking", ringColor: 0xb45309, ringOpacity: 0.48 },
-  thinking: { label: "Thinking", clip: "Thinking", ringColor: 0x4a5568, ringOpacity: 0.28 },
-  speaking: { label: "Speaking", clip: "Speaking", ringColor: 0x0f766e, ringOpacity: 0.42 },
-  error: { label: "Check device", clip: "Error", ringColor: 0xd9383a, ringOpacity: 0.48 },
+  idle: { label: "Standby", clip: "Idle", ringColor: 0x9aa6b4, ringOpacity: 0.18, timeScale: 1.0 },
+  wake: { label: "Ready", clip: "Wake", ringColor: 0x0f766e, ringOpacity: 0.36, timeScale: 1.0, once: true },
+  listening: { label: "Listening", clip: "Listening", ringColor: 0x0f766e, ringOpacity: 0.42, timeScale: 1.0 },
+  scanning: { label: "Scanning", clip: "Scanning", ringColor: 0xb45309, ringOpacity: 0.48, timeScale: 1.0 },
+  pain_scale: { label: "Pain Scale", clip: "PainScale", ringColor: 0x0f766e, ringOpacity: 0.40, timeScale: 1.0 },
+  speaking: { label: "Speaking", clip: "Speaking", ringColor: 0x0f766e, ringOpacity: 0.42, timeScale: 1.0 },
+  empathy: { label: "Care", clip: "Empathy", ringColor: 0x0f766e, ringOpacity: 0.36, timeScale: 0.92 },
+  confused: { label: "Clarify", clip: "Confused", ringColor: 0x4a5568, ringOpacity: 0.32, timeScale: 1.0 },
+  low_battery: { label: "Low Battery", clip: "LowBattery", ringColor: 0xd9383a, ringOpacity: 0.46, timeScale: 0.5 },
+  deactivating: { label: "Deactivating", clip: "Deactivating", ringColor: 0x9aa6b4, ringOpacity: 0.20, timeScale: 1.0, once: true },
+  // Legacy state aliases kept for backward compatibility
+  looking: { label: "Looking", clip: "Looking", ringColor: 0xb45309, ringOpacity: 0.48, timeScale: 1.0 },
+  thinking: { label: "Thinking", clip: "Thinking", ringColor: 0x4a5568, ringOpacity: 0.28, timeScale: 1.0 },
+  error: { label: "Check device", clip: "Error", ringColor: 0xd9383a, ringOpacity: 0.48, timeScale: 0.5 },
 };
 
 const GESTURE_CLIPS = {
@@ -65,6 +75,8 @@ const uiState = {
   health_logs: [],
   health_logs_error: null,
   chest_screen: null,
+  highlight: null,
+  speech_rms: 0.0,
   gesture: null,
   can_chat: false,
   chat_busy: false,
@@ -74,6 +86,8 @@ const uiState = {
 };
 
 let chatSubmitInFlight = false;
+let bridgeSocket = null;
+let bridgeWsUrl = "";
 
 let renderer = null;
 let scene = null;
@@ -87,7 +101,16 @@ let oneShotDoneForTurn = false;
 let floorRingMat = null;
 let floorRingMesh = null;
 
-// Curved backlit chest projection state
+// Direct bone references for procedural <3 Hz RMS head nods & vertical eye-scale blink (scale Y -> 0.05)
+let headBone = null;
+let eyeBoneL = null;
+let eyeBoneR = null;
+let filteredSpeechRms = 0.0;
+let nextIdleBlinkSec = 4.2;
+let activeBlinkStartSec = -1.0;
+const BLINK_DURATION_SEC = 0.21;
+
+// Curved backlit chest projection state (1024x1024 offscreen canvas)
 let chestCanvas = null;
 let chestCtx = null;
 let chestTexture = null;
@@ -96,7 +119,7 @@ let chestScreenMesh = null;
 let chestOpacity = 0.0;
 let lastChestRenderKey = "";
 let painScaleStartSec = 0;
-let lastChestMode = "off";
+let lastChestMode = "OFF";
 
 let baymaxCenterY = 0.96;
 let baseCameraZ = 4.1;
@@ -149,17 +172,61 @@ function startLoopIfAllowed() {
   rafId = requestAnimationFrame(animateFrame);
 }
 
+function canonicalizeChestScreen(rawScreen) {
+  if (!rawScreen) {
+    return { mode: "OFF" };
+  }
+  if (typeof rawScreen === "string") {
+    const key = rawScreen.trim().toUpperCase();
+    if (key === "SCAN") return { mode: "BODY_SCAN" };
+    if (key === "BODY_SCAN" || key === "PAIN_SCALE" || key === "MEDICAL_DATA" || key === "MEDIA_GUIDE") {
+      return { mode: key };
+    }
+    return { mode: "OFF" };
+  }
+  const rawMode = String(rawScreen.mode || "OFF").trim();
+  const low = rawMode.toLowerCase();
+  if (low === "off" || low === "none" || low === "clear") {
+    return { mode: "OFF" };
+  }
+  if (low === "scan" || low === "body_scan") {
+    return { ...rawScreen, mode: "BODY_SCAN" };
+  }
+  if (low === "pain_scale") {
+    const hl =
+      typeof rawScreen.pain_scale === "number"
+        ? rawScreen.pain_scale
+        : typeof uiState.highlight === "number"
+        ? uiState.highlight
+        : null;
+    return { ...rawScreen, mode: "PAIN_SCALE", pain_scale: hl };
+  }
+  if (low === "bmi" || low === "summary" || low === "medical_data" || low === "error") {
+    return { ...rawScreen, mode: "MEDICAL_DATA", submode: low };
+  }
+  if (low === "media_guide" || low === "wave" || low === "guide") {
+    return { ...rawScreen, mode: "MEDIA_GUIDE", submode: low };
+  }
+  return { mode: "OFF" };
+}
+
 function resolveEffectiveChestScreen() {
-  if (uiState.chest_screen && uiState.chest_screen.mode && uiState.chest_screen.mode !== "off") {
-    return uiState.chest_screen;
+  if (uiState.chest_screen) {
+    const norm = canonicalizeChestScreen(uiState.chest_screen);
+    if (norm.mode !== "OFF") {
+      return norm;
+    }
   }
-  if (uiState.state === "looking") {
-    return { mode: "scan" };
+  if (uiState.state === "looking" || uiState.state === "scanning") {
+    return { mode: "BODY_SCAN" };
   }
-  if (uiState.state === "error") {
-    return { mode: "error" };
+  if (uiState.state === "pain_scale") {
+    return { mode: "PAIN_SCALE", pain_scale: uiState.highlight };
   }
-  return { mode: "off" };
+  if (uiState.state === "error" || uiState.state === "low_battery") {
+    return { mode: "MEDICAL_DATA", submode: "error" };
+  }
+  return { mode: "OFF" };
 }
 
 function wrapCanvasText(ctx, text, maxWidth, maxLines) {
@@ -202,16 +269,30 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
 }
 
 function drawBacklitGlow(ctx, x, y, w, h, radius) {
-  // Soft multi-pass warm-white internal backlit glow matching Big Hero 6 vinyl projection
+  // Design Bible Section 3B: Warm cream #FFF9EE backlit subsurface glow through thin vinyl
   ctx.save();
   for (let i = 0; i < 3; i += 1) {
-    const pad = (2 - i) * 14;
-    ctx.shadowColor = "rgba(255, 250, 234, 0.92)";
-    ctx.shadowBlur = 32 + pad;
-    ctx.fillStyle = i === 2 ? "rgba(255, 253, 245, 0.96)" : "rgba(255, 250, 236, 0.45)";
-    drawRoundedRectPath(ctx, x - pad * 0.4, y - pad * 0.4, w + pad * 0.8, h + pad * 0.8, radius + pad * 0.3);
+    const pad = (2 - i) * 16;
+    ctx.shadowColor = "rgba(255, 249, 238, 0.96)";
+    ctx.shadowBlur = 34 + pad;
+    ctx.fillStyle = i === 2 ? "rgba(255, 249, 238, 0.98)" : "rgba(255, 249, 238, 0.48)";
+    drawRoundedRectPath(ctx, x - pad * 0.45, y - pad * 0.45, w + pad * 0.9, h + pad * 0.9, radius + pad * 0.35);
     ctx.fill();
   }
+  ctx.restore();
+}
+
+function applyFeatheredEmissionMask(ctx) {
+  // Design Bible Section 3B: 15-22% soft feathered alpha falloff so zero hard rectangular edges appear
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-in";
+  const grad = ctx.createRadialGradient(256, 256, 150, 256, 256, 254);
+  grad.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
+  grad.addColorStop(0.76, "rgba(255, 255, 255, 0.98)");
+  grad.addColorStop(0.90, "rgba(255, 255, 255, 0.55)");
+  grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, CHEST_BASE_SIZE, CHEST_BASE_SIZE);
   ctx.restore();
 }
 
@@ -292,10 +373,10 @@ function drawPainFace(ctx, cx, cy, r, level, isSelected) {
   ctx.save();
   if (isSelected) {
     ctx.beginPath();
-    ctx.arc(cx, cy, r + 9, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(15, 118, 110, 0.16)";
+    ctx.arc(cx, cy, r + 6, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15, 118, 110, 0.14)";
     ctx.fill();
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.5;
     ctx.strokeStyle = level >= 7 ? "#B91C1C" : "#0F766E";
     ctx.stroke();
   }
@@ -403,12 +484,12 @@ function drawPainFace(ctx, cx, cy, r, level, isSelected) {
     ctx.stroke();
   }
 
-  // Numeral beneath each face
+  // Numeral beneath each face (clean clearance below highlight ring)
   ctx.fillStyle = isSelected ? (level >= 7 ? "#B91C1C" : "#0F766E") : "#2A2826";
   ctx.font = isSelected ? '700 22px "Segoe UI", sans-serif' : '600 20px "Segoe UI", sans-serif';
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillText(String(level), cx, cy + r + 8);
+  ctx.fillText(String(level), cx, cy + r + (isSelected ? 10 : 8));
   ctx.restore();
 }
 
@@ -416,16 +497,16 @@ function renderChestScreenCanvas(screenCfg, animTime) {
   if (!chestCtx || !chestTexture) {
     return;
   }
-  const mode = screenCfg.mode || "off";
+  const mode = screenCfg.mode || "OFF";
   if (mode !== lastChestMode) {
     lastChestMode = mode;
-    if (mode === "pain_scale") {
+    if (mode === "PAIN_SCALE") {
       painScaleStartSec = animTime;
     }
   }
   const painElapsed = isAnimationHalted() ? 99.0 : Math.max(0, animTime - painScaleStartSec);
-  const painAnimating = mode === "pain_scale" && !isAnimationHalted() && painElapsed < 1.55;
-  const animated = !isAnimationHalted() && (mode === "scan" || mode === "wave" || painAnimating);
+  const painAnimating = mode === "PAIN_SCALE" && !isAnimationHalted() && painElapsed < 1.55;
+  const animated = !isAnimationHalted() && (mode === "BODY_SCAN" || mode === "MEDIA_GUIDE" || painAnimating);
   const key = animated
     ? `${mode}:${Math.floor(animTime * 28)}:${screenCfg.pain_scale ?? ""}`
     : JSON.stringify(screenCfg);
@@ -435,14 +516,19 @@ function renderChestScreenCanvas(screenCfg, animTime) {
   lastChestRenderKey = key;
 
   const ctx = chestCtx;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, CHEST_TEX_SIZE, CHEST_TEX_SIZE);
-  if (mode === "off") {
+  if (mode === "OFF") {
     chestTexture.needsUpdate = true;
     return;
   }
 
-  if (mode === "scan") {
-    drawBacklitGlow(ctx, 134, 48, 244, 416, 44);
+  // Render at crisp 2x resolution onto the 1024x1024 CanvasTexture backing store
+  ctx.save();
+  ctx.scale(CHEST_TEX_SIZE / CHEST_BASE_SIZE, CHEST_TEX_SIZE / CHEST_BASE_SIZE);
+
+  if (mode === "BODY_SCAN") {
+    drawBacklitGlow(ctx, 134, 48, 244, 416, 48);
     drawHumanSilhouette(ctx, 256, 78, 0.96);
 
     const sweepFrac = isAnimationHalted() ? 0.45 : 0.5 + 0.5 * Math.sin(animTime * 2.4);
@@ -455,9 +541,9 @@ function renderChestScreenCanvas(screenCfg, animTime) {
     ctx.fillRect(156, sweepY - 22, 200, 44);
     ctx.fillStyle = "rgba(15, 118, 110, 0.72)";
     ctx.fillRect(164, sweepY - 1.5, 184, 3);
-  } else if (mode === "pain_scale") {
-    // Horizontal backlit panel matching video 00:26-00:28 with sequential blue-disc flip/pop-in 1..10
-    drawBacklitGlow(ctx, 38, 114, 436, 286, 26);
+  } else if (mode === "PAIN_SCALE") {
+    // 2x5 yellow->orange->red pain scale 1..10 with sequential blue-disc pop-in & active highlight
+    drawBacklitGlow(ctx, 38, 114, 436, 286, 30);
     const selected =
       typeof screenCfg.pain_scale === "number" && screenCfg.pain_scale >= 1 && screenCfg.pain_scale <= 10
         ? Math.round(screenCfg.pain_scale)
@@ -473,13 +559,11 @@ function renderChestScreenCanvas(screenCfg, animTime) {
       const cx = startX + col * stepX;
       const cy = rowY[row];
 
-      // Stagger each icon by 0.11s matching 00:26 -> 00:28 sequential pop-in
       const localT = (painElapsed - i * 0.11) / 0.26;
       if (localT <= 0) {
         continue;
       }
       if (localT < 0.5) {
-        // Phase 1 (00:26-00:27): soft light-blue flip-in disc expanding & turning into the face
         const p = localT / 0.5;
         const scaleX = Math.max(0.18, Math.sin(p * Math.PI * 0.5) * 0.92);
         const scaleY = 0.55 + 0.45 * p;
@@ -492,7 +576,6 @@ function renderChestScreenCanvas(screenCfg, animTime) {
         ctx.fill();
         ctx.restore();
       } else {
-        // Phase 2: crisp pop settle into the colored expression face
         const p = Math.min(1, (localT - 0.5) / 0.5);
         const bounce = p < 1 ? 0.88 + 0.20 * Math.sin(p * Math.PI) + 0.12 * p : 1.0;
         ctx.save();
@@ -503,96 +586,150 @@ function renderChestScreenCanvas(screenCfg, animTime) {
         ctx.restore();
       }
     }
-  } else if (mode === "bmi") {
-    drawBacklitGlow(ctx, 116, 48, 280, 416, 40);
-    drawHumanSilhouette(ctx, 256, 66, 0.78);
-    const bmiValid =
-      typeof screenCfg.bmi === "number" && Number.isFinite(screenCfg.bmi) && screenCfg.bmi > 0;
-    const bmiText = bmiValid ? screenCfg.bmi.toFixed(1) : "--";
-    const unitText = String(screenCfg.unit || "kg/m^2");
+  } else if (mode === "MEDICAL_DATA") {
+    const sub = screenCfg.submode || "";
+    if (screenCfg.alert === true) {
+      // Emergency visual alert (Design Bible Section 5B: clear visual escalation 112/119)
+      drawBacklitGlow(ctx, 48, 86, 416, 340, 36);
+      ctx.fillStyle = "#B91C1C";
+      drawRoundedRectPath(ctx, 84, 114, 344, 44, 12);
+      ctx.fill();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = '700 22px "Segoe UI", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(screenCfg.title || "EMERGENCY 112 / 119"), 256, 136);
 
-    ctx.fillStyle = "#0F766E";
-    ctx.font = '700 34px "Segoe UI", sans-serif';
+      const pts = Array.isArray(screenCfg.points) && screenCfg.points.length
+        ? screenCfg.points
+        : ["Call 112 or 119 immediately", "Go to nearest ER"];
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.font = '600 21px "Segoe UI", sans-serif';
+      let cursorY = 180;
+      for (let i = 0; i < Math.min(3, pts.length); i += 1) {
+        ctx.fillStyle = "#B91C1C";
+        ctx.beginPath();
+        ctx.arc(94, cursorY + 12, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#1A1D21";
+        const ptLines = wrapCanvasText(ctx, String(pts[i]), 316, 2);
+        for (const pl of ptLines) {
+          ctx.fillText(pl, 110, cursorY);
+          cursorY += 28;
+        }
+        cursorY += 10;
+      }
+    } else if (sub === "bmi" || typeof screenCfg.bmi === "number") {
+      drawBacklitGlow(ctx, 116, 48, 280, 416, 40);
+      drawHumanSilhouette(ctx, 256, 66, 0.78);
+      const bmiValid =
+        typeof screenCfg.bmi === "number" && Number.isFinite(screenCfg.bmi) && screenCfg.bmi > 0;
+      const bmiText = bmiValid ? screenCfg.bmi.toFixed(1) : "--";
+      const unitText = String(screenCfg.unit || "kg/m^2");
+
+      ctx.fillStyle = "#0F766E";
+      ctx.font = '700 34px "Segoe UI", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`BMI ${bmiText}`, 256, 390);
+
+      ctx.fillStyle = "#4A5568";
+      ctx.font = '600 20px "Segoe UI", sans-serif';
+      ctx.fillText(unitText, 256, 424);
+    } else if (sub === "error") {
+      drawBacklitGlow(ctx, 136, 136, 240, 240, 56);
+      ctx.beginPath();
+      ctx.arc(256, 242, 62, 0, Math.PI * 2);
+      ctx.fillStyle = "#FEE2E2";
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "#B91C1C";
+      ctx.stroke();
+
+      ctx.fillStyle = "#B91C1C";
+      ctx.font = '700 66px "Segoe UI", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("!", 256, 244);
+
+      ctx.font = '600 22px "Segoe UI", sans-serif';
+      ctx.fillText("Low battery / check", 256, 336);
+    } else {
+      drawBacklitGlow(ctx, 48, 86, 416, 340, 32);
+      const title = String(screenCfg.title || "Medical Summary").trim();
+      const rawPoints = Array.isArray(screenCfg.points) ? screenCfg.points : [];
+
+      ctx.fillStyle = "#0F766E";
+      drawRoundedRectPath(ctx, 84, 118, 344, 6, 3);
+      ctx.fill();
+
+      ctx.font = '700 24px "Segoe UI", sans-serif';
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      const titleLines = wrapCanvasText(ctx, title, 344, 2);
+      let cursorY = 138;
+      for (const tl of titleLines) {
+        ctx.fillText(tl, 84, cursorY);
+        cursorY += 30;
+      }
+
+      cursorY += 12;
+      ctx.font = '500 20px "Segoe UI", sans-serif';
+      for (let i = 0; i < Math.min(3, rawPoints.length); i += 1) {
+        const ptLines = wrapCanvasText(ctx, String(rawPoints[i] || ""), 316, 2);
+        if (ptLines.length === 0) {
+          continue;
+        }
+        ctx.fillStyle = "#0F766E";
+        ctx.beginPath();
+        ctx.arc(94, cursorY + 11, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#1A1D21";
+        for (const pl of ptLines) {
+          ctx.fillText(pl, 110, cursorY);
+          cursorY += 26;
+        }
+        cursorY += 10;
+      }
+    }
+  } else if (mode === "MEDIA_GUIDE") {
+    // Design Bible Section 3A: clean flat-vector self-care / breathing guide pictogram
+    drawBacklitGlow(ctx, 88, 96, 336, 320, 44);
+    const title = String(screenCfg.title || "Slow Breathing Guide").trim();
+    const cycle = isAnimationHalted() ? 0.5 : (animTime % 10.0) / 10.0;
+    const inhaling = cycle < 0.4;
+    const phaseProg = inhaling ? cycle / 0.4 : 1.0 - (cycle - 0.4) / 0.6;
+    const radius = 44 + 42 * phaseProg;
+
+    ctx.beginPath();
+    ctx.arc(256, 232, 92, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(15, 118, 110, 0.25)";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(256, 232, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15, 118, 110, 0.16)";
+    ctx.fill();
+    ctx.strokeStyle = "#0F766E";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = "#1A1D21";
+    ctx.font = '700 22px "Segoe UI", sans-serif';
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(`BMI ${bmiText}`, 256, 390);
+    ctx.fillText(inhaling ? "Inhale 4s" : "Exhale 6s", 256, 232);
 
     ctx.fillStyle = "#4A5568";
     ctx.font = '600 20px "Segoe UI", sans-serif';
-    ctx.fillText(unitText, 256, 424);
-  } else if (mode === "summary") {
-    drawBacklitGlow(ctx, 48, 86, 416, 340, 32);
-    const title = String(screenCfg.title || "Summary").trim();
-    const rawPoints = Array.isArray(screenCfg.points) ? screenCfg.points : [];
-
-    ctx.fillStyle = "#0F766E";
-    drawRoundedRectPath(ctx, 84, 118, 344, 6, 3);
-    ctx.fill();
-
-    ctx.font = '700 24px "Segoe UI", sans-serif';
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    const titleLines = wrapCanvasText(ctx, title, 344, 2);
-    let cursorY = 138;
-    for (const tl of titleLines) {
-      ctx.fillText(tl, 84, cursorY);
-      cursorY += 30;
-    }
-
-    cursorY += 12;
-    ctx.font = '500 20px "Segoe UI", sans-serif';
-    for (let i = 0; i < Math.min(3, rawPoints.length); i += 1) {
-      const ptLines = wrapCanvasText(ctx, String(rawPoints[i] || ""), 316, 2);
-      if (ptLines.length === 0) {
-        continue;
-      }
-      ctx.fillStyle = "#0F766E";
-      ctx.beginPath();
-      ctx.arc(94, cursorY + 11, 5, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = "#1A1D21";
-      for (const pl of ptLines) {
-        ctx.fillText(pl, 110, cursorY);
-        cursorY += 26;
-      }
-      cursorY += 10;
-    }
-  } else if (mode === "wave") {
-    drawBacklitGlow(ctx, 112, 146, 288, 220, 46);
-    const bars = 9;
-    const spacing = 24;
-    const startX = 256 - ((bars - 1) * spacing) / 2;
-    ctx.fillStyle = "#0F766E";
-    for (let i = 0; i < bars; i += 1) {
-      const dist = Math.abs(i - (bars - 1) / 2) / ((bars - 1) / 2);
-      const wave = isAnimationHalted()
-        ? 0.55
-        : 0.35 + 0.65 * Math.abs(Math.sin(animTime * 4.2 + i * 0.65));
-      const h = (26 + 76 * (1 - dist * 0.65)) * wave;
-      drawRoundedRectPath(ctx, startX + i * spacing - 5.5, 256 - h / 2, 11, h, 5.5);
-      ctx.fill();
-    }
-  } else if (mode === "error") {
-    drawBacklitGlow(ctx, 136, 136, 240, 240, 56);
-    ctx.beginPath();
-    ctx.arc(256, 242, 62, 0, Math.PI * 2);
-    ctx.fillStyle = "#FEE2E2";
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = "#B91C1C";
-    ctx.stroke();
-
-    ctx.fillStyle = "#B91C1C";
-    ctx.font = '700 66px "Segoe UI", sans-serif';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("!", 256, 244);
-
-    ctx.font = '600 22px "Segoe UI", sans-serif';
-    ctx.fillText("Check device", 256, 336);
+    ctx.fillText(title, 256, 356);
   }
 
+  applyFeatheredEmissionMask(ctx);
+  ctx.restore();
   chestTexture.needsUpdate = true;
 }
 
@@ -615,12 +752,7 @@ function updateFraming(snap = false) {
 
   // Gently push camera closer toward Baymax's chest when diagnostic projection is active
   const effScreen = resolveEffectiveChestScreen();
-  const focusChest =
-    !uiState.health_panel_open &&
-    (effScreen.mode === "scan" ||
-      effScreen.mode === "pain_scale" ||
-      effScreen.mode === "bmi" ||
-      effScreen.mode === "summary");
+  const focusChest = !uiState.health_panel_open && effScreen.mode !== "OFF";
   targetCameraZ = focusChest ? baseCameraZ * 0.86 : baseCameraZ;
   targetLookY = focusChest ? baymaxCenterY + 0.08 : baymaxCenterY - 0.03;
 
@@ -638,7 +770,7 @@ function updateFraming(snap = false) {
   renderSingleFrame();
 }
 
-function playClip(clipName, { once = false } = {}) {
+function playClip(clipName, { once = false, timeScale = 1.0 } = {}) {
   if (!mixer) {
     return;
   }
@@ -648,6 +780,7 @@ function playClip(clipName, { once = false } = {}) {
   }
   const resolvedName = nextAction.getClip().name;
   if (activeAction === nextAction && activeActionName === resolvedName) {
+    nextAction.setEffectiveTimeScale(timeScale);
     return;
   }
   nextAction.reset();
@@ -660,11 +793,12 @@ function playClip(clipName, { once = false } = {}) {
     nextAction.clampWhenFinished = false;
     activeOneShotName = "";
   }
-  nextAction.setEffectiveTimeScale(1);
+  nextAction.setEffectiveTimeScale(timeScale);
   nextAction.setEffectiveWeight(1);
   nextAction.play();
   if (activeAction && activeAction !== nextAction) {
-    activeAction.crossFadeTo(nextAction, isAnimationHalted() ? 0.01 : 0.35, false);
+    // Slow-in air-filled inertia cross-fade (0.48s)
+    activeAction.crossFadeTo(nextAction, isAnimationHalted() ? 0.01 : 0.48, false);
   }
   activeAction = nextAction;
   activeActionName = resolvedName;
@@ -687,33 +821,78 @@ function selectAnimationForState(stateName) {
     const gestureKey = typeof uiState.gesture === "string" ? uiState.gesture.toLowerCase() : "";
     const isOneShot = ONE_SHOT_GESTURES.has(gestureKey);
     if (isOneShot && oneShotDoneForTurn) {
-      playClip("Speaking", { once: false });
+      playClip("Speaking", { once: false, timeScale: 1.0 });
       return;
     }
     const desiredClip = GESTURE_CLIPS[gestureKey] || "Speaking";
-    playClip(desiredClip, { once: isOneShot });
+    playClip(desiredClip, { once: isOneShot, timeScale: 1.0 });
     return;
   }
   oneShotDoneForTurn = false;
-  playClip(meta.clip, { once: false });
+  playClip(meta.clip, { once: Boolean(meta.once), timeScale: meta.timeScale ?? 1.0 });
 }
 
 function syncChestScreenImmediate() {
   const effScreen = resolveEffectiveChestScreen();
-  const active = effScreen.mode !== "off";
+  const active = effScreen.mode !== "OFF";
   if (active) {
     renderChestScreenCanvas(effScreen, elapsedSec);
   } else {
-    lastChestMode = "off";
+    lastChestMode = "OFF";
   }
   if (chestScreenMat) {
     if (isAnimationHalted()) {
-      chestOpacity = active ? 0.96 : 0.0;
+      chestOpacity = active ? 0.94 : 0.0;
       chestScreenMat.opacity = chestOpacity;
       if (chestScreenMesh) {
         chestScreenMesh.visible = chestOpacity > 0.01;
       }
       renderSingleFrame();
+    }
+  }
+}
+
+function applyProceduralKinesics(dt) {
+  // 1. < 3 Hz low-pass RMS audio head nods during Speaking (Design Bible Section 2B: pitch +-2.5 deg)
+  const rawRms =
+    uiState.state === "speaking"
+      ? uiState.speech_rms > 0.005
+        ? uiState.speech_rms
+        : 0.28 + 0.22 * Math.abs(Math.sin(elapsedSec * 4.4))
+      : 0.0;
+  const cutoffHz = 2.4; // strictly < 3 Hz low-pass
+  const alpha = 1.0 - Math.exp(-2.0 * Math.PI * cutoffHz * dt);
+  filteredSpeechRms += (rawRms - filteredSpeechRms) * alpha;
+  if (headBone && filteredSpeechRms > 0.002) {
+    const nodRad = THREE.MathUtils.degToRad((filteredSpeechRms - 0.25) * 4.2);
+    headBone.rotation.x += Math.max(-0.045, Math.min(0.045, nodRad));
+  }
+
+  // 2. Canon vertical eye-scale blink (scale Y -> 0.05) overrides per state
+  if (eyeBoneL && eyeBoneR) {
+    if (uiState.state === "scanning" || uiState.state === "looking") {
+      // Section 2B: zero blink during vertical sensor sweep
+      eyeBoneL.scale.y = 1.0;
+      eyeBoneR.scale.y = 1.0;
+    } else if (uiState.state === "low_battery" || uiState.state === "error") {
+      eyeBoneL.scale.y = Math.min(eyeBoneL.scale.y, 0.55);
+      eyeBoneR.scale.y = Math.min(eyeBoneR.scale.y, 0.55);
+    } else if (uiState.state === "idle") {
+      if (activeBlinkStartSec < 0 && elapsedSec >= nextIdleBlinkSec) {
+        activeBlinkStartSec = elapsedSec;
+      }
+      if (activeBlinkStartSec >= 0) {
+        const u = (elapsedSec - activeBlinkStartSec) / BLINK_DURATION_SEC;
+        if (u >= 1.0) {
+          activeBlinkStartSec = -1.0;
+          nextIdleBlinkSec = elapsedSec + 3.5 + Math.random() * 2.5;
+        } else {
+          // Symmetric collapse toward horizontal connecting line (scale Y -> 0.05)
+          const blinkFactor = 1.0 - 0.95 * Math.sin(u * Math.PI);
+          eyeBoneL.scale.y = Math.min(eyeBoneL.scale.y, blinkFactor);
+          eyeBoneR.scale.y = Math.min(eyeBoneR.scale.y, blinkFactor);
+        }
+      }
     }
   }
 }
@@ -730,6 +909,7 @@ function animateFrame(now) {
   if (mixer) {
     mixer.update(dt);
   }
+  applyProceduralKinesics(dt);
 
   // Smooth camera shift for Health History drawer and backlit chest focus
   const lerpStep = Math.min(1, dt * 5.8);
@@ -751,16 +931,24 @@ function animateFrame(now) {
     camera.lookAt(currentLookX, currentLookY, 0);
   }
 
-  // Update curved backlit chest projection texture & smooth opacity fade
+  // Curved backlit chest projection: fade-in 0.4s, fade-out 0.5s (Design Bible Section 3C)
   const effScreen = resolveEffectiveChestScreen();
-  const targetOpacity = effScreen.mode !== "off" ? 0.96 : 0.0;
-  if (effScreen.mode !== "off") {
+  let targetOpacity = effScreen.mode !== "OFF" ? 0.94 : 0.0;
+  if (effScreen.mode !== "OFF" && (uiState.state === "low_battery" || uiState.state === "error")) {
+    targetOpacity *= 0.58 + 0.22 * Math.sin(elapsedSec * 7.0);
+  }
+  if (effScreen.mode !== "OFF") {
     renderChestScreenCanvas(effScreen, elapsedSec);
   } else {
-    lastChestMode = "off";
+    lastChestMode = "OFF";
   }
   if (chestScreenMat && chestScreenMesh) {
-    chestOpacity += (targetOpacity - chestOpacity) * Math.min(1, dt * 6.5);
+    const step = targetOpacity > chestOpacity ? dt / 0.4 : dt / 0.5;
+    if (Math.abs(targetOpacity - chestOpacity) <= step) {
+      chestOpacity = targetOpacity;
+    } else {
+      chestOpacity += Math.sign(targetOpacity - chestOpacity) * step;
+    }
     chestScreenMat.opacity = chestOpacity;
     chestScreenMesh.visible = chestOpacity > 0.01;
   }
@@ -827,11 +1015,12 @@ function initThreeStudio() {
 
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 0.98;
 
+  // Design Bible Section 1C: clean clinical cyclorama #F4F6F9
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xeef1f6);
-  scene.fog = new THREE.Fog(0xeef1f6, 9.0, 22.0);
+  scene.background = new THREE.Color(0xf4f6f9);
+  scene.fog = new THREE.Fog(0xf4f6f9, 9.5, 22.0);
 
   camera = new THREE.PerspectiveCamera(34, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 40);
 
@@ -913,11 +1102,41 @@ function initThreeStudio() {
       scene.add(model);
 
       model.traverse((obj) => {
+        if (obj.isBone) {
+          if (obj.name === "Head") headBone = obj;
+          if (obj.name === "EyeBlink_L") eyeBoneL = obj;
+          if (obj.name === "EyeBlink_R") eyeBoneR = obj;
+        }
         if (obj.isMesh && obj.name === "ChestScreen_Mesh") {
           obj.material = chestScreenMat;
           obj.renderOrder = 2;
           obj.visible = false;
           chestScreenMesh = obj;
+          return;
+        }
+        // Design Bible Section 1C: enforce MAT_Baymax_Vinyl albedo <= 0.88 + subtle Fresnel rim darkening
+        if (obj.isMesh && obj.material) {
+          const matList = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of matList) {
+            if (mat && (mat.name === "MAT_Baymax_Vinyl" || mat.name === "Vinyl_White")) {
+              if (mat.color) {
+                mat.color.r = Math.min(mat.color.r, 0.86);
+                mat.color.g = Math.min(mat.color.g, 0.86);
+                mat.color.b = Math.min(mat.color.b, 0.88);
+              }
+              mat.onBeforeCompile = (shader) => {
+                shader.fragmentShader = shader.fragmentShader.replace(
+                  "#include <dithering_fragment>",
+                  `
+                  float baymaxFresnel = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.1);
+                  gl_FragColor.rgb *= mix(1.0, 0.85, baymaxFresnel);
+                  #include <dithering_fragment>
+                  `
+                );
+              };
+              mat.needsUpdate = true;
+            }
+          }
         }
       });
 
@@ -1120,7 +1339,14 @@ function applyState(snapshot) {
   uiState.health_logs = Array.isArray(snapshot.health_logs) ? snapshot.health_logs : [];
   uiState.health_logs_error = snapshot.health_logs_error || null;
   uiState.chest_screen = snapshot.chest_screen || null;
+  uiState.highlight = typeof snapshot.highlight === "number" ? snapshot.highlight : null;
+  if (typeof snapshot.speech_rms === "number" && Number.isFinite(snapshot.speech_rms)) {
+    uiState.speech_rms = Math.max(0, Math.min(1, snapshot.speech_rms));
+  }
   uiState.gesture = snapshot.gesture || null;
+  if (typeof snapshot.bridge_ws_url === "string" && snapshot.bridge_ws_url) {
+    connectBridgeWebSocket(snapshot.bridge_ws_url);
+  }
   if (typeof snapshot.can_chat === "boolean") {
     uiState.can_chat = snapshot.can_chat;
   }
@@ -1277,11 +1503,65 @@ reducedMotionQuery.addEventListener("change", (event) => {
   }
 });
 
+function connectBridgeWebSocket(wsUrl) {
+  if (!wsUrl || wsUrl === bridgeWsUrl || typeof WebSocket === "undefined") {
+    return;
+  }
+  bridgeWsUrl = wsUrl;
+  try {
+    if (bridgeSocket) {
+      bridgeSocket.close();
+    }
+    bridgeSocket = new WebSocket(wsUrl);
+    bridgeSocket.addEventListener("message", (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (!msg || typeof msg !== "object") return;
+        const mergedScreen =
+          msg.meta && typeof msg.meta === "object"
+            ? { ...msg.meta, mode: msg.chest_screen || msg.meta.mode || "OFF" }
+            : msg.chest_screen
+            ? { mode: msg.chest_screen, pain_scale: msg.highlight ?? null }
+            : null;
+        applyState({
+          ...uiState,
+          state: msg.state || uiState.state,
+          subtitle: typeof msg.subtitle === "string" ? msg.subtitle : uiState.subtitle,
+          chest_screen: mergedScreen,
+          highlight: typeof msg.highlight === "number" ? msg.highlight : null,
+          speech_rms: typeof msg.speech_rms === "number" ? msg.speech_rms : uiState.speech_rms,
+        });
+      } catch (_err) {
+        // Ignore malformed bridge frames cleanly.
+      }
+    });
+  } catch (_err) {
+    bridgeSocket = null;
+  }
+}
+
 window.baymaxUI = {
   applyState,
   setPaused,
+  connectBridge: connectBridgeWebSocket,
   hasChestScreen: () => Boolean(chestScreenMesh),
+  getDebugState: () => ({
+    sceneReady,
+    state: uiState.state,
+    activeClip: activeActionName,
+    chestTexSize: CHEST_TEX_SIZE,
+    chestMode: resolveEffectiveChestScreen().mode,
+    chestOpacity,
+    hasHeadBone: Boolean(headBone),
+    hasEyeBones: Boolean(eyeBoneL && eyeBoneR),
+    availableClips: Object.keys(actions),
+  }),
 };
+
+const wsQuery = new URLSearchParams(window.location.search).get("ws");
+if (wsQuery) {
+  connectBridgeWebSocket(wsQuery);
+}
 
 window.addEventListener("pywebviewready", async () => {
   const api = window.pywebview && window.pywebview.api;

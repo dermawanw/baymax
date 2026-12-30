@@ -255,6 +255,7 @@ class BaymaxJsApi:
         on_action: Callable[[str], None] | None = None,
         on_send_message: Callable[[str], bool] | None = None,
         is_chat_busy: Callable[[], bool] | None = None,
+        bridge_ws_url: str | None = None,
         lock: Any = None,
     ) -> None:
         self.controller = controller
@@ -262,6 +263,7 @@ class BaymaxJsApi:
         self.on_action = on_action
         self.on_send_message = on_send_message
         self.is_chat_busy = is_chat_busy
+        self.bridge_ws_url = bridge_ws_url
         self._lock = lock or threading.Lock()
 
     def get_initial_state(self) -> dict[str, object]:
@@ -269,6 +271,8 @@ class BaymaxJsApi:
             snap = self.controller.to_snapshot()
         snap["can_chat"] = self.on_send_message is not None
         snap["chat_busy"] = bool(self.is_chat_busy()) if self.is_chat_busy is not None else False
+        if self.bridge_ws_url:
+            snap["bridge_ws_url"] = self.bridge_ws_url
         return snap
 
     def send_message(self, text: str) -> dict[str, object]:
@@ -419,6 +423,7 @@ class Baymax3DWindowApp:
         on_close: Callable[[], None] | None = None,
         on_user_message: Callable[[str], bool] | None = None,
         is_chat_busy: Callable[[], bool] | None = None,
+        bridge: Any | None = None,
         asset_dir: Path = WEB_DIR,
         raise_fn: Callable[[Any, str], None] = _win32_raise_window,
         minimize_win_fn: Callable[[Any, str], None] = _win32_minimize_window,
@@ -428,6 +433,7 @@ class Baymax3DWindowApp:
         self.on_close = on_close
         self.on_user_message = on_user_message
         self.is_chat_busy = is_chat_busy
+        self.bridge = bridge
         self.asset_dir = Path(asset_dir)
         self._raise_fn = raise_fn
         self._minimize_win_fn = minimize_win_fn
@@ -522,6 +528,8 @@ class Baymax3DWindowApp:
             snapshot["chat_busy"] = (
                 bool(self.is_chat_busy()) if self.is_chat_busy is not None else False
             )
+            if self.bridge is not None and getattr(self.bridge, "port", 0):
+                snapshot["bridge_ws_url"] = self.bridge.ws_url
             self._is_fullscreen = self._read_native_fullscreen(window)
             action = compute_window_action(
                 target_visible=target_visible,
@@ -594,15 +602,23 @@ class Baymax3DWindowApp:
     def run(self) -> None:
         webview = ensure_ui3d_available()
 
+        bridge_url = (
+            self.bridge.ws_url
+            if self.bridge is not None and getattr(self.bridge, "port", 0)
+            else None
+        )
         api = BaymaxJsApi(
             self.controller,
             on_close=self.on_close,
             on_send_message=self.on_user_message,
             is_chat_busy=self.is_chat_busy,
+            bridge_ws_url=bridge_url,
             lock=self._lock,
         )
         server = WebAssetServer(self.asset_dir)
         url = server.start()
+        if bridge_url:
+            url = f"{url}?ws={bridge_url}"
         try:
             window = webview.create_window(
                 self.title,
@@ -612,7 +628,7 @@ class Baymax3DWindowApp:
                 height=720,
                 fullscreen=bool(self.controller.show_idle),
                 minimized=not self.controller.show_idle,
-                background_color="#F3F5F8",
+                background_color="#F4F6F9",
             )
             window.events.loaded += lambda: self._loaded.set()
             window.events.minimized += self._handle_os_minimized
