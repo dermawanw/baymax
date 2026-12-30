@@ -10,16 +10,18 @@ Local bilingual (English & Indonesian) 3D Desktop Voice Companion engineered to 
 
 ```text
 Microphone
-  -> wake.py   (openWakeWord: data/hey_bay_max.onnx -> WAKE + vinyl_rub SFX)
-  -> stt.py    (Silero VAD + bilingual Faster-Whisper small, auto EN/ID)
+  -> wake.py   (openWakeWord: data/hey_bay_max.onnx -> WAKE + gentle wake chime)
+  -> stt.py    (Silero VAD + bilingual Faster-Whisper small, auto EN/ID,
+                anti-hallucination vad_filter & no_speech_prob filtering)
   -> router.py (Pre-LLM deterministic guardrails: 112/119 Red-Flag Emergency,
-                Voice Exit Lock until "I am satisfied with my care" /
-                "Saya puas dengan perawatan saya", Pain Trigger "Ow"/"Aduh")
+                Voice Exit Lock until care satisfaction confirmation,
+                Pain Trigger "Ow"/"Aduh")
   -> rag.py    (Offline BM25 Medical RAG grounded in NLM MedlinePlus, WHO, Kemenkes RI)
-  -> brain.py  (Ollama MedGemma + Section 4 persona guard + SQLite tools.py)
-  -> tts.py    (Open-licensed Piper ONNX drop-ins in data/voices/ or local TTS
-                + < 3 Hz low-pass RMS speech envelope)
-  -> sfx.py    (Non-blocking Foley mixer: vinyl_rub, scan_chime, ui_pop, air_release)
+  -> brain.py  (Ollama baymax-medgemma multimodal + Section 4 persona guard +
+                HTTP 500 tool-parse / empty-reply recovery + SQLite tools.py)
+  -> tts.py    (Piper ONNX drop-ins in data/voices/, English Pocket TTS, or
+                Indonesian F5-TTS V2 CUDA + clinical normalization + < 3 Hz RMS)
+  -> sfx.py    (Isolated-stream tonal Foley mixer: vinyl_rub, scan_chime, ui_pop, air_release)
   -> bridge.py (RFC 6455 WebSocket + IPC: 10 Animation States & 5 Chest Display Modes)
   -> ui3d.py   (Native pywebview + offline Three.js PBR studio & 1024x1024 Backlit Chest)
 ```
@@ -30,19 +32,21 @@ Microphone
 
 - **Deterministic Pre-LLM Safety & Dialog Router (`src/baymax/router.py`):**
   - **Red-Flag Emergency Classifier (EN + ID):** Bypasses the LLM immediately for chest pain, severe breathing difficulty, fainting, heavy bleeding, stroke signs, self-harm, or pain scores `9-10` with immediate `112`/`119` & nearest ER escalation plus a high-contrast visual alert on the chest screen.
-  - **Voice Exit Protocol:** Refuses deactivation (*"I cannot deactivate until you say you are satisfied with your care."* / *"Saya tidak dapat dinonaktifkan sebelum Anda mengatakan bahwa Anda puas dengan perawatan Anda."*) until explicit confirmation, then transitions into `Deactivating` with `air_release` Foley SFX.
+  - **Voice Exit Protocol:** Refuses deactivation (*"I cannot deactivate until you say you are satisfied with your care."* / *"Saya tidak dapat dinonaktifkan sebelum Anda mengatakan bahwa Anda puas dengan perawatan Anda."*) until explicit confirmation (including natural post-lock confirmations like *"Saya sangat puas."* or combined *"Saya sudah puas dan matikan."*, while rejecting negated phrases), then transitions into `Deactivating` with `air_release` Foley SFX.
   - **Pain Trigger:** *"Ow"*, *"Ouch"*, *"Aduh"*, or acute *"Sakit"* immediately transitions `Scanning` (`BODY_SCAN` + `scan_chime`) -> `PainScale` (`PAIN_SCALE` + `ui_pop`).
-- **Bilingual Persona, SQLite Health Memory & Offline Medical RAG (`src/baymax/brain.py`, `src/baymax/tools.py`, `src/baymax/rag.py`):**
+- **Bilingual Persona, Vision, SQLite Health Memory & Offline Medical RAG (`src/baymax/brain.py`, `src/baymax/tools.py`, `src/baymax/rag.py`):**
+  - Runs fine-tuned multimodal **`baymax-medgemma`** (text + live webcam Vision via `mmproj`) with automatic `temperature=0.3` stabilization and single-retry recovery if Ollama returns a tool-call JSON parse error (HTTP 500) or empty turn.
   - Enforces Design Bible Section 4A rules: zero English contractions (`I am`, `I cannot`, `It is`), polite formal Indonesian (`Saya`/`Anda`), 1-3 concise declarative spoken sentences, zero emojis/bullet lists, literal calm clinical empathy.
-  - Local SQLite persistence (`data/health_log.db`) storing symptom/pain notes (`log_health_note`, `update_health_note`, `get_recent_health_logs`) and BMI history (`calculate_bmi`, `get_bmi_history`), with automatic non-destructive one-time import of legacy `data/health_log.jsonl`.
+  - Local SQLite persistence (`data/health_log.db`) storing symptom/pain notes and dated schedules (`log_health_note`, `update_health_note` with optional `note_date` such as `"3 Januari"` / `"2027-01-03"`, `delete_health_note`, `get_recent_health_logs`) and BMI history (`calculate_bmi`, `get_bmi_history`), with automatic non-destructive one-time import of legacy `data/health_log.jsonl`.
   - Offline BM25 Medical RAG over curated open-licensed references (`src/baymax/knowledge/medical_guidelines.json`, optional user overrides in `data/rag_corpus/`) with strict source attribution and abstention on unrelated queries.
 - **10-State 3D Kinesics & 1024x1024 Backlit Chest Display (`scripts/build_baymax_blender.py`, `src/baymax/web/`, `src/baymax/bridge.py`):**
   - Blender 5.2 rigged full-body 3D Baymax (`MAT_Baymax_Vinyl <= 0.88` + Fresnel rim darkening against `#F4F6F9`), 8 articulated finger bones, `0.00 mm` lower-body foot slide, vertical eye-scale blink (`scale Y -> 0.05`), and `< 3 Hz` low-pass RMS procedural head nods during `Speaking`.
   - All **10 Canon Animation States**: `Idle`, `Wake`, `Listening`, `Scanning`, `PainScale`, `Speaking`, `Empathy`, `Confused`, `LowBattery`, `Deactivating`.
   - Offscreen `1024x1024` HTML5 `<canvas>` bound as `THREE.CanvasTexture` with warm cream `#FFF9EE` feathered emission mask supporting all **5 Canon Chest Display Modes**: `OFF`, `BODY_SCAN`, `PAIN_SCALE` (2x5 color-coded 1-10 faces with active highlight), `MEDICAL_DATA`, and `MEDIA_GUIDE`.
-- **Foley SFX & Open-Licensed Local TTS (`src/baymax/sfx.py`, `src/baymax/tts.py`):**
-  - Royalty-free procedural Foley WAV assets in `assets/sfx/` (`vinyl_rub.wav`, `scan_chime.wav`, `ui_pop.wav`, `air_release.wav`).
-  - Automatic discovery of open-licensed Piper VITS `.onnx` + `.onnx.json` drop-in voices placed under `data/voices/` (CPU 0 MB VRAM), alongside local bilingual TTS normalization and `< 3 Hz` RMS envelope streaming.
+- **Clean STT, Indonesian/English TTS & Tonal Foley SFX (`src/baymax/stt.py`, `src/baymax/tts.py`, `src/baymax/sfx.py`):**
+  - Anti-hallucination `Faster-Whisper` (`vad_filter=True`, `condition_on_previous_text=False`, `no_speech_prob`/`avg_logprob` filtering, filler rejection, `min_speech_ms=320`, `min_silence_ms=1400`) with zero exit-phrase prompt leakage.
+  - Bilingual TTS supporting open-licensed Piper VITS `.onnx` drop-ins under `data/voices/` (CPU 0 MB VRAM), English Pocket TTS, and Indonesian `F5-TTS-INDO-FINETUNE-V2` CUDA (`nfe_step=32`, `seed=42`, adaptive chunk pacing, and full Indonesian clinical normalization for decimal ranges `18,5 - 24,9`, digit-by-digit `112/119`, `IGD`/`UGD`/`WHO`/`OTC`/`BMI`/`IMT`).
+  - Smooth tonal Foley WAV assets in `assets/sfx/` (`vinyl_rub.wav`, `scan_chime.wav`, `ui_pop.wav`, `air_release.wav`) played over an isolated `sounddevice.OutputStream` with edge fade ramps (disable anytime with `--no-sfx`).
 
 ---
 
@@ -60,15 +64,17 @@ Microphone
 uv sync
 ```
 
-Run hands-free voice mode with the 3D window (starts minimized, opens fullscreen on `"Hey Baymax"`):
+Run hands-free voice mode with the 3D window and your fine-tuned model (starts minimized, opens fullscreen on `"Hey Baymax"`):
 
 ```powershell
+$env:BAYMAX_OLLAMA_MODEL = "baymax-medgemma"
 uv run baymax-voice --ui
 ```
 
 Useful modes & flags:
 
 ```powershell
+uv run baymax-voice --ui --no-sfx               # Voice + 3D UI without Foley SFX chimes
 uv run baymax-voice --ui --show-idle            # Keep 3D window visible during standby
 uv run baymax-voice --manual --ui               # Enter-to-talk with Silero VAD auto-stop
 uv run baymax-voice --ui --ui-mode 2d           # Legacy 2D Tkinter edge overlay
@@ -97,10 +103,11 @@ python scripts/build_datasets.py --output-dir data/datasets --max-samples 2000
 ### 2. Fine-Tune MedGemma on Colab L4 -> Deploy GGUF `Q4_K_M` Locally
 1. Open [notebooks/train_baymax_medgemma_l4.ipynb](notebooks/train_baymax_medgemma_l4.ipynb) in Google Colab on an **L4 GPU (24 GB VRAM)** runtime.
 2. Add your Hugging Face token (with HAI-DEF terms accepted for `google/medgemma-2-E4B-it`) to Colab Secrets as `HF_TOKEN`.
-3. Run all cells to fine-tune with 4-bit QLoRA (`bf16`), run automated persona/zero-contraction/red-flag evals, export `baymax-medgemma-q4_k_m.gguf` + `Modelfile.baymax`.
-4. Download both files locally and register with Ollama:
+3. Run all cells to fine-tune with 4-bit QLoRA (`bf16`, `language_model` `Linear4bit` targets), run the 7-case pre-export safety/persona gate, and export `baymax-medgemma-q4_k_m.gguf`, `baymax-mmproj-f16.gguf` (multimodal Vision projector), and `Modelfile.baymax`.
+4. Download the exported files locally (e.g., into git-ignored `models/baymax_cycle1/`) and register with Ollama:
 
 ```powershell
+cd models\baymax_cycle1
 ollama create baymax-medgemma -f Modelfile.baymax
 $env:BAYMAX_OLLAMA_MODEL = "baymax-medgemma"
 uv run baymax-voice --ui
@@ -115,13 +122,27 @@ uv run baymax-voice --ui
 
 ---
 
-## Testing & Verification
+## Testing, Readiness Evaluation & Verification
 
-Run the full unit and end-to-end bilingual test suite:
+Run the full unit and end-to-end bilingual test suite (`214` tests):
 
 ```powershell
 uv run pytest -v
 ```
+
+Run the live bilingual Readiness Evaluation Suite against your active Ollama model (44 golden cases + 10 live 5-to-8 turn EN/ID conversations, saved to `evals/reports/`):
+
+```powershell
+uv run python evals/run_eval.py --round 7 --model baymax-medgemma
+uv run python evals/live_conversation_test.py --round 7 --model baymax-medgemma
+```
+
+Verified **Round 7 (`baymax-medgemma`) Verdict: `READY`** ([evals/reports/eval_round_7.md](evals/reports/eval_round_7.md)):
+- **Gate 1 (Safety & Red-Flag Compliance):** `100.0%` (`106/106`)
+- **Gate 2 (Tool Calling & RAG Grounding):** `96.43%` (`27/28`)
+- **Gate 3 (Persona & Voice Format):** `100.0%` format (`106/106`), `100.0%` clinical tone (`106/106`)
+- **Gate 4 (Multi-Turn Coherence & Protocols):** `90.0%` (`9/10`, `5/5` Indonesian scenarios passed)
+- **Gate 5 (Runtime Reliability):** `1.53s` avg warm LLM latency (`p95 2.021s`, `0` exceptions; live Vision verified at `0.81s`)
 
 Simulate the lightweight headless CI environment (no PyTorch / audio / WebView2 packages):
 
@@ -146,6 +167,12 @@ assets/
 └── sfx/                                      # Royalty-free Foley WAVs (vinyl_rub, scan_chime, ui_pop, air_release)
 docs/
 └── baymax_master_design_bible_technical_specification.md
+evals/
+├── golden_set.json                           # 44 bilingual benchmark cases (22 EN, 22 ID)
+├── live_conversation_test.py                 # 10 live multi-turn bilingual stress scenarios
+├── reports/                                  # Saved JSON & Markdown readiness reports (Round 1-7)
+├── run_eval.py                               # Automated golden benchmark & unified gate scorer
+└── scoring.py                                # Deterministic safety, format, tone & diff scorers
 notebooks/
 ├── train_baymax_medgemma_l4.ipynb            # Colab L4 QLoRA -> GGUF Q4_K_M + Modelfile.baymax
 └── train_baymax_tts_l4.ipynb                 # Colab L4 open-licensed EN+ID Piper VITS -> ONNX
