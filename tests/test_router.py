@@ -150,3 +150,20 @@ def test_router_passes_through_educational_questions_and_tool_commands():
     assert classify_user_utterance("Catat sakit kepala ringan skala nyeri 4.").kind is RouteKind.PASS_THROUGH
     assert classify_user_utterance("Hitung BMI saya 65 kg 172 cm.").kind is RouteKind.PASS_THROUGH
     assert classify_user_utterance("Buka riwayat kesehatan saya.").kind is RouteKind.PASS_THROUGH
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Batuk saya tidak berhenti sejak kemarin.",
+        "Hidung saya keluar cairan terus.",
+        "Bolehkah saya berhenti minum obat ini?",
+        "Saya keluar keringat dingin.",
+        "Saya mau ke rumah sakit.",
+        "Obat sakit kepala apa yang aman?",
+        "Apakah kamu sakit?",
+    ],
+)
+def test_router_avoids_indonesian_medical_false_positives_on_exit_and_pain(text: str):
+    decision = classify_user_utterance(text)
+    assert decision.kind is RouteKind.PASS_THROUGH, f"False positive on {text!r}: {decision}"

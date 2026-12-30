@@ -1339,7 +1339,17 @@ function applyState(snapshot) {
   uiState.health_logs = Array.isArray(snapshot.health_logs) ? snapshot.health_logs : [];
   uiState.health_logs_error = snapshot.health_logs_error || null;
   uiState.chest_screen = snapshot.chest_screen || null;
-  uiState.highlight = typeof snapshot.highlight === "number" ? snapshot.highlight : null;
+  if ("highlight" in snapshot) {
+    uiState.highlight = typeof snapshot.highlight === "number" ? snapshot.highlight : null;
+  } else if (
+    snapshot.chest_screen &&
+    typeof snapshot.chest_screen === "object" &&
+    typeof snapshot.chest_screen.pain_scale === "number"
+  ) {
+    uiState.highlight = snapshot.chest_screen.pain_scale;
+  } else if (!snapshot.chest_screen) {
+    uiState.highlight = null;
+  }
   if (typeof snapshot.speech_rms === "number" && Number.isFinite(snapshot.speech_rms)) {
     uiState.speech_rms = Math.max(0, Math.min(1, snapshot.speech_rms));
   }

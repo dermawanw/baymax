@@ -6,6 +6,7 @@ import inspect
 import json
 import re
 import threading
+import time
 from typing import Any
 from baymax.brain import SYSTEM_PROMPT, ToolResultWithImages, run_turn
 from baymax.bridge import BridgeEvent, StateBridge
@@ -62,6 +63,7 @@ class BaymaxSession:
         bridge: StateBridge | None = None,
         rag: MedicalRAG | None = None,
         use_router: bool = True,
+        transition_dwell_s: float = 0.0,
         system_prompt: str = SYSTEM_PROMPT,
         vision_enabled: bool = True,
         camera_index: int = 0,
@@ -74,6 +76,7 @@ class BaymaxSession:
         self.bridge = bridge
         self.rag = rag
         self.use_router = bool(use_router)
+        self.transition_dwell_s = max(0.0, float(transition_dwell_s))
         self.system_prompt = system_prompt
         self.vision_enabled = bool(vision_enabled)
         self.camera_index = int(camera_index)
@@ -389,13 +392,16 @@ class BaymaxSession:
 
         if cleaned_reply:
             bridge_state = "speaking"
+            ui_speak_state = BaymaxState.SPEAKING
             if active_gesture[0] == "comfort":
                 bridge_state = "empathy"
+                ui_speak_state = BaymaxState.EMPATHY
             elif (
                 isinstance(active_screen[0], dict)
                 and str(active_screen[0].get("mode", "")).lower() == "pain_scale"
             ):
                 bridge_state = "pain_scale"
+                ui_speak_state = BaymaxState.PAIN_SCALE
             self._publish_bridge(
                 state=bridge_state,
                 chest_screen=active_screen[0] or "OFF",
@@ -404,7 +410,7 @@ class BaymaxSession:
             )
             self._emit(
                 UIEvent(
-                    BaymaxState.SPEAKING,
+                    ui_speak_state,
                     subtitle=cleaned_reply,
                     chest_screen=active_screen[0],
                     gesture=active_gesture[0],
@@ -412,6 +418,8 @@ class BaymaxSession:
                 )
             )
             if speak_fn is not None:
+                if bridge_state == "pain_scale" and self.transition_dwell_s > 0.0:
+                    time.sleep(min(0.20, self.transition_dwell_s))
                 spoken = _clean_for_tts(cleaned_reply)
                 if spoken:
                     speak_fn(spoken)
@@ -421,6 +429,9 @@ class BaymaxSession:
             self._emit(UIEvent(BaymaxState.IDLE, minimize_window=True))
         elif pending_action[0] == "shutdown":
             self._publish_bridge(state="deactivating", chest_screen="OFF", sfx="air_release")
+            self._emit(UIEvent(BaymaxState.DEACTIVATING, subtitle=cleaned_reply, clear_chest_screen=True))
+            if self.transition_dwell_s > 0.0:
+                time.sleep(self.transition_dwell_s)
             self._emit(UIEvent(BaymaxState.IDLE, shutdown=True))
         elif auto_idle:
             self._publish_bridge(state="idle", chest_screen="OFF", subtitle=cleaned_reply)
@@ -457,6 +468,8 @@ class BaymaxSession:
                     restore_manual=keep_open,
                 )
             )
+            if self.transition_dwell_s > 0.0:
+                time.sleep(self.transition_dwell_s)
 
         self._awaiting_pain_scale = decision.kind is RouteKind.PAIN_TRIGGER
         gesture = "comfort" if decision.kind is RouteKind.EMERGENCY else "curious"
@@ -465,31 +478,73 @@ class BaymaxSession:
         elif decision.kind is RouteKind.EXIT_CONFIRMED:
             gesture = "nod"
 
-        target_state = decision.target_state or "speaking"
-        self._publish_bridge(
-            state=target_state,
-            chest_screen=decision.chest_screen or "OFF",
-            sfx=decision.sfx,
-            subtitle=decision.reply,
-        )
-        ui_state = (
-            BaymaxState.DEACTIVATING
-            if decision.kind is RouteKind.EXIT_CONFIRMED
-            else BaymaxState.SPEAKING
-        )
-        self._emit(
-            UIEvent(
-                ui_state,
+        if decision.kind is RouteKind.EXIT_CONFIRMED:
+            # Section 4C: speak closing reply FIRST, THEN play Deactivating + air_release SFX!
+            self._publish_bridge(
+                state="speaking",
+                chest_screen="OFF",
+                sfx=None,
                 subtitle=decision.reply,
-                chest_screen=decision.chest_screen,
-                gesture=gesture,
-                restore_manual=keep_open,
             )
-        )
-        if speak_fn is not None and decision.reply:
-            spoken = _clean_for_tts(decision.reply)
-            if spoken:
-                speak_fn(spoken)
+            self._emit(
+                UIEvent(
+                    BaymaxState.SPEAKING,
+                    subtitle=decision.reply,
+                    clear_chest_screen=True,
+                    gesture=gesture,
+                    restore_manual=keep_open,
+                )
+            )
+            if speak_fn is not None and decision.reply:
+                spoken = _clean_for_tts(decision.reply)
+                if spoken:
+                    speak_fn(spoken)
+
+            self._publish_bridge(
+                state="deactivating",
+                chest_screen="OFF",
+                sfx=decision.sfx or "air_release",
+                subtitle=decision.reply,
+            )
+            self._emit(
+                UIEvent(
+                    BaymaxState.DEACTIVATING,
+                    subtitle=decision.reply,
+                    clear_chest_screen=True,
+                    restore_manual=keep_open,
+                )
+            )
+            if self.transition_dwell_s > 0.0:
+                time.sleep(self.transition_dwell_s)
+        else:
+            target_state = decision.target_state or "speaking"
+            ui_state = (
+                BaymaxState.PAIN_SCALE
+                if decision.kind is RouteKind.PAIN_TRIGGER
+                else BaymaxState.SPEAKING
+            )
+            self._publish_bridge(
+                state=target_state,
+                chest_screen=decision.chest_screen or "OFF",
+                sfx=decision.sfx,
+                subtitle=decision.reply,
+            )
+            self._emit(
+                UIEvent(
+                    ui_state,
+                    subtitle=decision.reply,
+                    chest_screen=decision.chest_screen,
+                    gesture=gesture,
+                    restore_manual=keep_open,
+                )
+            )
+            if decision.sfx and self.transition_dwell_s > 0.0:
+                # Let short ui_pop/scan_chime breathe cleanly before PortAudio TTS stream starts
+                time.sleep(min(0.25 if decision.sfx == "ui_pop" else 0.95, self.transition_dwell_s))
+            if speak_fn is not None and decision.reply:
+                spoken = _clean_for_tts(decision.reply)
+                if spoken:
+                    speak_fn(spoken)
 
         self.history.append({"role": "user", "content": user_text})
         self.history.append({"role": "assistant", "content": decision.reply})

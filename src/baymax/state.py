@@ -373,10 +373,16 @@ class OverlayController:
             return
 
         if not event.restore_manual and self.current_state in {
+            BaymaxState.WAKE,
             BaymaxState.LISTENING,
             BaymaxState.LOOKING,
+            BaymaxState.SCANNING,
+            BaymaxState.PAIN_SCALE,
             BaymaxState.THINKING,
             BaymaxState.SPEAKING,
+            BaymaxState.EMPATHY,
+            BaymaxState.CONFUSED,
+            BaymaxState.DEACTIVATING,
         }:
             self.manual_open = False
 

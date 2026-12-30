@@ -616,6 +616,7 @@ def main(argv: list[str] | None = None) -> None:
         controller=controller,
         bridge=bridge,
         rag=rag,
+        transition_dwell_s=1.4,
         system_prompt=VOICE_SYSTEM_PROMPT,
         vision_enabled=not args.no_vision,
         camera_index=args.camera,

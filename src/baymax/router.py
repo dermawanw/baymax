@@ -252,20 +252,22 @@ _EXIT_REQUEST_RE = re.compile(
     r"\b(?:shut\s*down|power\s+off|turn\s+off(?:\s+baymax)?|stop\s+your\s+system|"
     r"stop\s+listening|deactivate(?:\s+baymax|\s+now|\s+please)?|"
     r"exit\s+baymax|quit\s+baymax|goodbye\s+baymax|bye\s+baymax|"
-    r"matikan(?:\s+sistem|\s+baymax|\s+sekarang)?|nonaktifkan(?:\s+baymax|\s+sistem)?|"
-    r"berhenti(?:\s+dan\s+nonaktifkan)?(?:\s+baymax|\s+mendengarkan|\s+sekarang)?|"
-    r"keluar(?:\s+dari\s+(?:aplikasi|sistem|baymax))?)\b"
+    r"matikan\s+(?:sistem|baymax|aplikasi|sekarang)|"
+    r"nonaktifkan(?:\s+(?:baymax|sistem|aplikasi|sekarang))?|"
+    r"berhenti\s+(?:dan\s+nonaktifkan|baymax|mendengarkan|bicara|sekarang)|"
+    r"keluar\s+(?:dari\s+(?:aplikasi|sistem|baymax)|baymax|sekarang))\b"
 )
 _EXACT_EXIT_REQUEST = frozenset(
-    {"exit", "quit", "stop", "goodbye", "bye", "deactivate", "matikan", "nonaktifkan", "keluar"}
+    {"exit", "quit", "stop", "goodbye", "bye", "deactivate", "matikan", "nonaktifkan", "keluar", "berhenti"}
 )
 
-# Pain exclamation / complaint trigger ("Ow", "Ouch", "Aduh", "Sakit")
+# Pain exclamation / complaint trigger ("Ow", "Ouch", "Aduh", short acute "Sakit" excluding "rumah sakit")
 _PAIN_EXCLAMATION_RE = re.compile(r"\b(?:ow|ouch|aduh|aw)\b")
-_PAIN_WORD_ID_RE = re.compile(r"\bsakit\b")
+_PAIN_WORD_ID_RE = re.compile(r"(?<!rumah\s)\bsakit\b")
 _NON_TRIGGER_QUERY_RE = re.compile(
     r"\b(?:why|how|what\s+causes?|explain|first\s+aid|bmi|log|record|update|history|logs|"
-    r"kenapa|mengapa|apa\s+penyebab|penyebab|bagaimana|pertolongan\s+pertama|"
+    r"kenapa|mengapa|apa|apakah|penyebab|bagaimana|pertolongan\s+pertama|"
+    r"obat|dokter|apoteker|bolehkah|periksa|tanya|sembuh|kamu|anda|"
     r"catat|perbarui|ubah|ralat|histori|riwayat|hitung|skala\s+(?:nyeri\s+)?\d|"
     r"pain\s+(?:scale|level)\s+\d)\b"
 )

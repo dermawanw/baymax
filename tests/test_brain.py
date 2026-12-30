@@ -325,8 +325,10 @@ def test_run_turn_injects_grounded_rag_context_ephemerally(monkeypatch):
     rag = MedicalRAG()
     reply = brain.run_turn(history, "Why do I get a tension headache from lack of sleep?", rag=rag)
     assert "doctor" in reply.lower()
-    sys_contents = " ".join(m["content"] for m in captured[0] if m["role"] == "system")
-    assert "MedlinePlus" in sys_contents
+    # RAG reference must be merged into single primary system message (Gemma-4 template safe)
+    system_msgs = [m for m in captured[0] if m["role"] == "system"]
+    assert len(system_msgs) == 1
+    assert "MedlinePlus" in system_msgs[0]["content"]
     # RAG reference must stay ephemeral and never pollute persistent chat history
     assert len(history) == 2
     assert all("MedlinePlus" not in m["content"] for m in history)

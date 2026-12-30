@@ -683,6 +683,26 @@ def compute_lowpass_rms_envelope(
 
     envelope: list[float] = []
     smoothed = 0.0
+
+    # Fast vectorized path when samples is a NumPy ndarray; pure-Python fallback for headless CI lists.
+    if hasattr(samples, "shape") and hasattr(samples, "dtype"):
+        try:
+            import numpy as np
+
+            arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+            n_frames = (arr.size + hop - 1) // hop
+            padded = np.zeros(n_frames * hop, dtype=np.float32)
+            padded[: arr.size] = arr
+            frames = padded.reshape(n_frames, hop)
+            rms_vals = np.sqrt(np.mean(frames * frames, axis=1))
+            for rms in rms_vals:
+                norm = min(1.0, float(rms) * 3.0)
+                smoothed += (norm - smoothed) * alpha
+                envelope.append(round(max(0.0, min(1.0, smoothed)), 4))
+            return envelope
+        except Exception:
+            pass
+
     for start in range(0, total, hop):
         end = min(total, start + hop)
         chunk = samples[start:end]

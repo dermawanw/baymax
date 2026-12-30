@@ -177,14 +177,15 @@ def run_turn(
     on_tool_result: Callable[[str, dict[str, Any], str], None] | None = None,
     on_gesture: Callable[[str | None], None] | None = None,
 ) -> str:
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *history]
+    effective_system = system_prompt
     if rag is not None and user_text:
         lang_hint = detect_utterance_language(user_text, default="en")
         passages = rag.retrieve(user_text, language=lang_hint, top_k=2)
         rag_block = rag.format_context(passages)
         if rag_block:
-            messages.append({"role": "system", "content": rag_block})
+            effective_system = f"{system_prompt}\n\n{rag_block}"
 
+    messages: list[dict[str, Any]] = [{"role": "system", "content": effective_system}, *history]
     user_message: dict[str, Any] = {"role": "user", "content": user_text}
     if images:
         user_message["images"] = list(images)

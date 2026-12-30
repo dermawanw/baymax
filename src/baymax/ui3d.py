@@ -835,6 +835,7 @@ def main(argv: list[str] | None = None) -> None:
             controller=controller,
             bridge=bridge,
             rag=MedicalRAG(),
+            transition_dwell_s=1.4,
             vision_enabled=True,
         )
         on_user_message = create_interactive_chat_handler(

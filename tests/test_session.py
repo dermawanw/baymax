@@ -381,3 +381,45 @@ def test_session_router_bypasses_llm_for_emergency_exit_lock_and_pain_trigger_an
     assert llm_calls == []
     assert out_bye.pending_action == "shutdown"
     assert any(ev["state"] == "deactivating" and ev["sfx"] == "air_release" for ev in bridge_events)
+
+
+def test_session_exit_confirmed_plays_air_release_after_goodbye_tts_and_keeps_states_in_sync():
+    from baymax.bridge import StateBridge
+
+    ctrl = OverlayController(hide_delay_s=3.0, show_idle=True)
+    ui_events = []
+    orig_emit = ctrl.emit
+
+    def record_ui(ev):
+        ui_events.append(ev)
+        orig_emit(ev)
+        ctrl.drain(now=10.0)
+
+    ctrl.emit = record_ui
+
+    bridge = StateBridge()
+    timeline = []
+    bridge.subscribe(lambda ev: timeline.append(("bridge", ev["state"], ev["sfx"])))
+
+    session = BaymaxSession(
+        controller=ctrl,
+        bridge=bridge,
+        transition_dwell_s=0.01,
+        turn_fn=lambda *a, **kw: "unused",
+    )
+
+    # Pain trigger must emit BaymaxState.PAIN_SCALE to controller too (no SPEAKING overwrite fight)
+    session.run_user_turn("Aduh!", speak_fn=lambda txt: timeline.append(("tts", txt, None)))
+    assert any(ev.state is BaymaxState.PAIN_SCALE for ev in ui_events)
+
+    # Confirmed deactivation must speak goodbye FIRST, then trigger deactivating + air_release AFTER TTS
+    timeline.clear()
+    session.run_user_turn(
+        "I am satisfied with my care.",
+        speak_fn=lambda txt: timeline.append(("tts", txt, None)),
+    )
+    tts_idx = next(i for i, item in enumerate(timeline) if item[0] == "tts")
+    deact_idx = next(
+        i for i, item in enumerate(timeline) if item[0] == "bridge" and item[1] == "deactivating" and item[2] == "air_release"
+    )
+    assert deact_idx > tts_idx, f"air_release fired before goodbye TTS finished: {timeline}"
