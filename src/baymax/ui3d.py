@@ -804,6 +804,7 @@ def main(argv: list[str] | None = None) -> None:
     on_user_message: Callable[[str], bool] | None = None
     is_chat_busy: Callable[[], bool] | None = None
 
+    bridge = None
     if args.demo:
         worker = threading.Thread(
             target=_run_demo_sequence,
@@ -813,16 +814,29 @@ def main(argv: list[str] | None = None) -> None:
         )
         worker.start()
     else:
+        from baymax.bridge import StateBridge
+        from baymax.rag import MedicalRAG
         from baymax.session import BaymaxSession
+        from baymax.sfx import BaymaxSFXMixer
+
+        bridge = StateBridge(host="127.0.0.1", port=0)
+        bridge.start()
+        sfx = BaymaxSFXMixer()
+        bridge.subscribe(lambda payload: sfx.play(payload.get("sfx")))
 
         speak_fn = None
         if args.speak:
             from baymax.tts import BaymaxTTS
 
             tts = BaymaxTTS()
-            speak_fn = tts.speak
+            speak_fn = lambda text: tts.speak(text, on_rms=bridge.emit_rms)
 
-        session = BaymaxSession(controller=controller, vision_enabled=True)
+        session = BaymaxSession(
+            controller=controller,
+            bridge=bridge,
+            rag=MedicalRAG(),
+            vision_enabled=True,
+        )
         on_user_message = create_interactive_chat_handler(
             session, controller, speak_fn=speak_fn
         )
@@ -830,6 +844,7 @@ def main(argv: list[str] | None = None) -> None:
 
     app = Baymax3DWindowApp(
         controller,
+        bridge=bridge,
         on_close=stop_event.set,
         on_user_message=on_user_message,
         is_chat_busy=is_chat_busy,
@@ -838,6 +853,8 @@ def main(argv: list[str] | None = None) -> None:
         app.run()
     finally:
         stop_event.set()
+        if bridge is not None:
+            bridge.stop()
 
 
 if __name__ == "__main__":

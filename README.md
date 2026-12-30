@@ -1,158 +1,176 @@
 # Baymax
 
-Local personal healthcare companion built with Python, Ollama (`medgemma2:e4b`), deterministic health tools, a CPU-based hands-free voice pipeline (`openwakeword` + Silero VAD + `faster-whisper` + `pocket-tts`), on-demand single-snapshot vision, a full-body 3D Baymax desktop window authored in Blender 5.2, and a lightweight 2D edge overlay fallback.
+Local bilingual (English & Indonesian) 3D Desktop Voice Companion engineered to conform to the [Baymax Master Design Bible & Technical Specification](docs/baymax_master_design_bible_technical_specification.md). Runs locally on an **NVIDIA RTX 4060 Laptop (8 GB VRAM, 32 GB RAM)** with heavy LLM and TTS fine-tuning offloaded to self-contained **Google Colab L4 (24 GB VRAM)** notebooks.
 
-> **Disclaimer:** Baymax is an experimental personal assistant, not a doctor, and does not provide clinical diagnoses. Consult a qualified medical professional for serious or worsening symptoms.
+> **Medical Safety Disclaimer:** Baymax is an educational personal healthcare companion, never a licensed doctor, diagnostician, or prescriber. For any medical emergency (chest pain, severe difficulty breathing, fainting, heavy bleeding, stroke warning signs, self-harm, or pain rated 9-10), call local emergency services (`112` / `119`) or go to the nearest ER immediately.
 
-## Current Capabilities
+---
 
-- **Phase 1 - Text CLI & Tool Calling (`baymax`)**
-  - Interactive terminal chat backed by local Ollama (`medgemma2:e4b`) with optional `/think` reasoning toggle.
-  - Deterministic tool registry (`src/baymax/tools.py`):
-    - `calculate_bmi(weight_kg, height_cm)`
-    - `log_health_note(note, pain_scale)` -> appends to local `data/health_log.jsonl`
-    - `get_recent_health_logs(limit)`
-- **Phase 2A - Voice Pipeline (`faster-whisper` + `pocket-tts`)**
-  - Speech-to-Text (`src/baymax/stt.py`): multilingual `faster-whisper` (`small`, `int8` on CPU, `language=None` auto-detect Indonesian & English) with bilingual `initial_prompt`.
-  - Text-to-Speech (`src/baymax/tts.py`): bilingual local voice cloning (auto-routes English replies to CPU `pocket-tts` + `data/voice_ref.wav` and Indonesian replies to high-fidelity GPU `Eempostor/F5-TTS-INDO-FINETUNE-V2` + `data/baymax_indo.wav` when CUDA is available, falling back cleanly on CPU-only machines).
-  - Spoken response loop (`src/baymax/voice.py`): sends transcripts to the shared agentic `BaymaxSession`, strips Markdown (`clean_for_speech`), and plays audio back.
-- **Phase 2B - Hands-Free Mode (`baymax-voice`)**
-  - Streaming Silero VAD (`src/baymax/vad.py`): ONNX speech endpointing with pre-roll buffer, spike filtering, and automatic stop on silence (`1.2s`).
-  - Wake Word (`src/baymax/wake.py`): CPU `openwakeword` listener (auto-uses local `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`; `--threshold 0.45`, `patience=2`, post-turn `1.0s` cooldown) with support for custom `.onnx` wake models.
-- **Phase 3A - On-Demand Vision (`medgemma2:e4b`)**
-  - In-memory Vision Pipeline (`src/baymax/vision.py`): loads local image files or captures a single webcam snapshot (10-frame exposure warmup and immediate camera release), normalizes EXIF orientation and color mode, resizes longest side to `<= 1024px`, and encodes JPEG bytes in memory without writing photos to disk.
-  - Ephemeral Multimodal Brain (`src/baymax/brain.py`): sends `images` only on the active turn without retaining image bytes in multi-turn `history`, with non-diagnostic visual safety guidance.
-  - CLI & Voice Triggers: `/image <path> [question]` and `/look [question]` in `baymax` CLI (`--camera`), plus explicit spoken English triggers with negation/non-visual guards and `--camera` / `--no-vision` flags in `baymax-voice`.
-- **Phase 3B - 2D Floating Edge Overlay (`--ui --ui-mode 2d`)**
-  - Decoupled State Layer (`src/baymax/state.py`): pure-Python `BaymaxState` (`IDLE`, `LISTENING`, `LOOKING`, `THINKING`, `SPEAKING`, `ERROR`) and thread-safe `OverlayController`.
-  - Lightweight `tkinter` borderless edge badge (`src/baymax/ui.py`) with 64-bit Win32 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` and paginated Health History card.
-- **Phase 4 & 5 - Context-Driven 3D Baymax Window, Dynamic Gestures, Contextual Chest Screen & Inline Bilingual Chat (`--ui`, default `--ui-mode 3d`, or interactive `python -m baymax.ui3d`)**
-  - Blender 5.2 Rigged 3D Asset (`scripts/build_baymax_blender.py`, `assets/baymax.blend`, `src/baymax/web/assets/baymax.glb`): full-body clinical-vinyl 3D Baymax with articulated 8-finger hand rig, grounded left-right body sway (0.00 mm foot slide), 6 state clips (`Idle`, `Listening`, `Looking`, `Thinking`, `Speaking`, `Error`), 5 conversational gesture clips (`Gesture_Wave`, `Gesture_Explain`, `Gesture_Comfort`, `Gesture_Nod`, `Gesture_Curious`), and a torso-skinned curved UV screen (`ChestScreen_Mesh`).
-  - Context-Driven Brain & Shared Session (`src/baymax/brain.py`, `src/baymax/session.py`): answers free-form Indonesian and English questions honestly without hallucinating facts or unknown drug dosages, always recommends consulting a doctor/pharmacist/medical professional for health topics, selects a matching body gesture per reply (playing one-shot `Gesture_Wave`/`Gesture_Nod` once instead of looping), and invokes contextual tools (`inspect_camera`, `show_chest_screen`, `control_baymax`) alongside `calculate_bmi`, `log_health_note`, and `get_recent_health_logs`.
-  - Contextual Backlit Chest Projection: stays clean pure-white vinyl by default during `IDLE`, `LISTENING`, `THINKING`, and ordinary chat, lighting up only when relevant (`scan` during active camera capture, sequential 1-to-10 `pain_scale`, real `bmi`, concise `summary` cards, or device `error`).
-  - Native Separate Desktop Window & Inline Chat (`src/baymax/ui3d.py`): `pywebview` (Windows Edge WebView2) serving a 100% offline Three.js PBR studio and clinical-vinyl HUD (`src/baymax/web/`) over loopback `127.0.0.1`, featuring an accessible inline "Ask Baymax" text input bar alongside voice controls, full readable reply display, paginated Health History drawer, `Pause animation`, `Minimize`, `Quit`, and 0% GPU rendering when minimized.
+## Architecture Overview
 
-## Prerequisites
+```text
+Microphone
+  -> wake.py   (openWakeWord: data/hey_bay_max.onnx -> WAKE + vinyl_rub SFX)
+  -> stt.py    (Silero VAD + bilingual Faster-Whisper small, auto EN/ID)
+  -> router.py (Pre-LLM deterministic guardrails: 112/119 Red-Flag Emergency,
+                Voice Exit Lock until "I am satisfied with my care" /
+                "Saya puas dengan perawatan saya", Pain Trigger "Ow"/"Aduh")
+  -> rag.py    (Offline BM25 Medical RAG grounded in NLM MedlinePlus, WHO, Kemenkes RI)
+  -> brain.py  (Ollama MedGemma + Section 4 persona guard + SQLite tools.py)
+  -> tts.py    (Open-licensed Piper ONNX drop-ins in data/voices/ or local TTS
+                + < 3 Hz low-pass RMS speech envelope)
+  -> sfx.py    (Non-blocking Foley mixer: vinyl_rub, scan_chime, ui_pop, air_release)
+  -> bridge.py (RFC 6455 WebSocket + IPC: 10 Animation States & 5 Chest Display Modes)
+  -> ui3d.py   (Native pywebview + offline Three.js PBR studio & 1024x1024 Backlit Chest)
+```
 
+---
+
+## Key Capabilities (Design Bible Conformance)
+
+- **Deterministic Pre-LLM Safety & Dialog Router (`src/baymax/router.py`):**
+  - **Red-Flag Emergency Classifier (EN + ID):** Bypasses the LLM immediately for chest pain, severe breathing difficulty, fainting, heavy bleeding, stroke signs, self-harm, or pain scores `9-10` with immediate `112`/`119` & nearest ER escalation plus a high-contrast visual alert on the chest screen.
+  - **Voice Exit Protocol:** Refuses deactivation (*"I cannot deactivate until you say you are satisfied with your care."* / *"Saya tidak dapat dinonaktifkan sebelum Anda mengatakan bahwa Anda puas dengan perawatan Anda."*) until explicit confirmation, then transitions into `Deactivating` with `air_release` Foley SFX.
+  - **Pain Trigger:** *"Ow"*, *"Ouch"*, *"Aduh"*, or acute *"Sakit"* immediately transitions `Scanning` (`BODY_SCAN` + `scan_chime`) -> `PainScale` (`PAIN_SCALE` + `ui_pop`).
+- **Bilingual Persona, SQLite Health Memory & Offline Medical RAG (`src/baymax/brain.py`, `src/baymax/tools.py`, `src/baymax/rag.py`):**
+  - Enforces Design Bible Section 4A rules: zero English contractions (`I am`, `I cannot`, `It is`), polite formal Indonesian (`Saya`/`Anda`), 1-3 concise declarative spoken sentences, zero emojis/bullet lists, literal calm clinical empathy.
+  - Local SQLite persistence (`data/health_log.db`) storing symptom/pain notes (`log_health_note`, `update_health_note`, `get_recent_health_logs`) and BMI history (`calculate_bmi`, `get_bmi_history`), with automatic non-destructive one-time import of legacy `data/health_log.jsonl`.
+  - Offline BM25 Medical RAG over curated open-licensed references (`src/baymax/knowledge/medical_guidelines.json`, optional user overrides in `data/rag_corpus/`) with strict source attribution and abstention on unrelated queries.
+- **10-State 3D Kinesics & 1024x1024 Backlit Chest Display (`scripts/build_baymax_blender.py`, `src/baymax/web/`, `src/baymax/bridge.py`):**
+  - Blender 5.2 rigged full-body 3D Baymax (`MAT_Baymax_Vinyl <= 0.88` + Fresnel rim darkening against `#F4F6F9`), 8 articulated finger bones, `0.00 mm` lower-body foot slide, vertical eye-scale blink (`scale Y -> 0.05`), and `< 3 Hz` low-pass RMS procedural head nods during `Speaking`.
+  - All **10 Canon Animation States**: `Idle`, `Wake`, `Listening`, `Scanning`, `PainScale`, `Speaking`, `Empathy`, `Confused`, `LowBattery`, `Deactivating`.
+  - Offscreen `1024x1024` HTML5 `<canvas>` bound as `THREE.CanvasTexture` with warm cream `#FFF9EE` feathered emission mask supporting all **5 Canon Chest Display Modes**: `OFF`, `BODY_SCAN`, `PAIN_SCALE` (2x5 color-coded 1-10 faces with active highlight), `MEDICAL_DATA`, and `MEDIA_GUIDE`.
+- **Foley SFX & Open-Licensed Local TTS (`src/baymax/sfx.py`, `src/baymax/tts.py`):**
+  - Royalty-free procedural Foley WAV assets in `assets/sfx/` (`vinyl_rub.wav`, `scan_chime.wav`, `ui_pop.wav`, `air_release.wav`).
+  - Automatic discovery of open-licensed Piper VITS `.onnx` + `.onnx.json` drop-in voices placed under `data/voices/` (CPU 0 MB VRAM), alongside local bilingual TTS normalization and `< 3 Hz` RMS envelope streaming.
+
+---
+
+## Local Setup & Usage
+
+### Prerequisites
 - Python `3.12` and [`uv`](https://docs.astral.sh/uv/)
-- [Ollama](https://ollama.com/) running locally with `medgemma2:e4b` available
-- For voice mode: a working microphone/speaker and a short WAV reference clip saved at `data/voice_ref.wav` (`data/` is gitignored)
-- For vision mode (optional): a local webcam (or local `.jpg`/`.png`/`.webp`/`.bmp` files for CLI `/image`)
-- For 3D window mode (default `--ui`): Windows 10/11 with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11) and `ui3d` dependencies (`uv sync`)
-- For editing/regenerating the 3D model (optional): Blender 5.2+ (`scripts/build_baymax_blender.py`)
+- [Ollama](https://ollama.com/) running locally with `medgemma2:e4b` (or your fine-tuned `baymax-medgemma` via `BAYMAX_OLLAMA_MODEL`)
+- Windows 10/11 Edge WebView2 Runtime for native 3D desktop window (`--ui`)
+- Optional: Blender 5.2+ if editing `scripts/build_baymax_blender.py`
 
-## Setup & Usage
+### Install & Run
 
-Install all dependencies (core + dev + voice + vision + ui3d):
-
-```bash
+```powershell
 uv sync
 ```
 
-Run text CLI mode (supports `/image <path> [question]`, `/look [question]`, `/think`, `exit`):
+Run hands-free voice mode with the 3D window (starts minimized, opens fullscreen on `"Hey Baymax"`):
 
-```bash
-uv run baymax
-uv run baymax --camera 0
+```powershell
+uv run baymax-voice --ui
 ```
 
-Run hands-free voice mode (auto-uses `data/hey_bay_max.onnx` if present, otherwise falls back to `hey_jarvis`, threshold `0.45`):
+Useful modes & flags:
 
-```bash
-uv run baymax-voice
-uv run baymax-voice --ui  # 3D Baymax separate window (starts minimized, fullscreen on wake word)
+```powershell
+uv run baymax-voice --ui --show-idle            # Keep 3D window visible during standby
+uv run baymax-voice --manual --ui               # Enter-to-talk with Silero VAD auto-stop
+uv run baymax-voice --ui --ui-mode 2d           # Legacy 2D Tkinter edge overlay
+uv run python -m baymax.ui3d                    # Standalone interactive 3D bilingual chat
+uv run python -m baymax.ui3d --speak            # Standalone 3D chat with spoken replies
+uv run python -m baymax.ui3d --demo --stay-open # Visual preview of states & chest screens
+uv run baymax                                   # Text CLI (/image, /look, /think)
 ```
 
-Optional flags for voice mode:
+---
 
-```bash
-uv run baymax-voice --ui --show-idle            # Open 3D window immediately and stay visible during IDLE
-uv run baymax-voice --ui --hide-delay 5.0       # Auto-minimize 5 seconds after returning to IDLE
-uv run baymax-voice --ui --ui-mode 2d --edge right  # Use legacy 2D Tkinter edge overlay
-uv run baymax-voice --wake data/hey_bay_max.onnx --threshold 0.5
-uv run baymax-voice --manual                    # Enter to start speaking, Silero VAD auto-stop
-uv run baymax-voice --camera 0
-uv run baymax-voice --no-vision
+## Google Colab L4 Training Workflow (Offloaded from Local 8 GB GPU)
+
+Never run LLM or TTS fine-tuning locally on the RTX 4060 Laptop (8 GB VRAM). Use the curated dataset pipeline and Colab L4 (24 GB VRAM) notebooks instead:
+
+### 1. Build & Validate Bilingual Training Datasets
+
+```powershell
+# Offline dry-run validation (generates data/datasets/train.jsonl, val.jsonl, DATASET_CARD.md)
+uv run python scripts/build_datasets.py --dry-run --max-samples 60
+
+# Full Hugging Face curation (run in Colab or with `datasets` installed; opt-in NC via --include-nc)
+python scripts/build_datasets.py --output-dir data/datasets --max-samples 2000
 ```
 
-### Voice Commands Quick Reference (`baymax-voice`)
+### 2. Fine-Tune MedGemma on Colab L4 -> Deploy GGUF `Q4_K_M` Locally
+1. Open [notebooks/train_baymax_medgemma_l4.ipynb](notebooks/train_baymax_medgemma_l4.ipynb) in Google Colab on an **L4 GPU (24 GB VRAM)** runtime.
+2. Add your Hugging Face token (with HAI-DEF terms accepted for `google/medgemma-2-E4B-it`) to Colab Secrets as `HF_TOKEN`.
+3. Run all cells to fine-tune with 4-bit QLoRA (`bf16`), run automated persona/zero-contraction/red-flag evals, export `baymax-medgemma-q4_k_m.gguf` + `Modelfile.baymax`.
+4. Download both files locally and register with Ollama:
 
-| Action | Example Spoken Phrases |
-| --- | --- |
-| On-demand webcam snapshot | *"Look at this"*, *"What do you see?"*, *"Can you see me?"*, *"Look again"*, *"Take a look at my wrist"* |
-| Open Health History panel (`--ui`) | *"Show my recent health logs"*, *"Check my health history"* |
-| Close Health History panel (`--ui`) | *"Close it"*, *"Dismiss"*, *"Close health logs"*, *"Hide health history"*, *"Close panel"* |
-| Minimize Baymax to background (`--ui`) | *"Minimize"*, *"Minimize window"*, *"Hide Baymax"*, *"Step back"*, *"Baymax go to sleep"* |
-| Log or calculate health data | *"Log a health note: mild headache, pain scale 3"*, *"Calculate my BMI, 65 kg, 172 cm"* |
-| Exit session | *"I am satisfied with my care"*, *"Stop your system"*, *"Shut down"*, *"Goodbye Baymax"* |
-
-Preview individual audio, vision, 2D overlay, and 3D window modules:
-
-```bash
-uv run python -m baymax.wake
-uv run python -m baymax.stt
-uv run python -m baymax.tts
-uv run python -m baymax.vision --file path/to/image.jpg
-uv run python -m baymax.vision --camera 0
-uv run python -m baymax.ui --demo
-uv run python -m baymax.ui3d                     # Interactive 3D Baymax window with live bilingual chat
-uv run python -m baymax.ui3d --speak             # Interactive 3D Baymax chat with bilingual voice playback
-uv run python -m baymax.ui3d --demo --stay-open  # Non-interactive demo of all gestures and chest screens
+```powershell
+ollama create baymax-medgemma -f Modelfile.baymax
+$env:BAYMAX_OLLAMA_MODEL = "baymax-medgemma"
+uv run baymax-voice --ui
 ```
 
-Regenerate `assets/baymax.blend` and `src/baymax/web/assets/baymax.glb` from Blender:
+### 3. Fine-Tune Open-Licensed Bilingual Piper TTS on Colab L4 -> Drop into `data/voices/`
+1. Open [notebooks/train_baymax_tts_l4.ipynb](notebooks/train_baymax_tts_l4.ipynb) in Google Colab on an **L4 GPU (24 GB VRAM)** runtime.
+2. The notebook uses strictly open-licensed speech corpora (`parler-tts/libritts_r_filtered` `cc-by-4.0`, `google/fleurs` `id_id` `cc-by-4.0`, `rhasspy/piper-checkpoints` `MIT`) acoustically filtered to `110-145 Hz` calm baritone-tenor speakers (zero copyrighted actor voice cloning).
+3. Download the exported `.onnx` + `.onnx.json` artifacts and drop them into `data/voices/`:
+   - `data/voices/en_US-baymax-calm.onnx` and `data/voices/en_US-baymax-calm.onnx.json`
+   - `data/voices/id_ID-baymax-calm.onnx` and `data/voices/id_ID-baymax-calm.onnx.json`
 
-```bash
-blender --background --python scripts/build_baymax_blender.py
-```
+---
 
-## Testing & CI
+## Testing & Verification
 
-Run the full unit test suite locally:
+Run the full unit and end-to-end bilingual test suite:
 
-```bash
+```powershell
 uv run pytest -v
 ```
 
-Voice (`faster-whisper`, `openwakeword`, `pocket-tts`, `sounddevice`), vision (`pillow`, `opencv-python-headless`), and 3D UI (`pywebview`) packages live under separate dependency groups so GitHub Actions stays lightweight without downloading PyTorch/PortAudio/OpenCV/WebView bindings. Simulate the exact CI environment locally without modifying your `.venv`:
+Simulate the lightweight headless CI environment (no PyTorch / audio / WebView2 packages):
 
-```bash
+```powershell
 uv run --isolated --no-default-groups --group dev pytest -v
 ```
+
+Regenerate 3D GLB assets or Foley SFX WAVs deterministically:
+
+```powershell
+blender --background --python scripts/build_baymax_blender.py
+uv run python scripts/generate_sfx_assets.py
+```
+
+---
 
 ## Project Structure
 
 ```text
 assets/
-└── baymax.blend                  # Editable Blender 5.2 rigged 3D Baymax source
+├── baymax.blend                              # Blender 5.2 rigged 3D Baymax source
+└── sfx/                                      # Royalty-free Foley WAVs (vinyl_rub, scan_chime, ui_pop, air_release)
+docs/
+└── baymax_master_design_bible_technical_specification.md
+notebooks/
+├── train_baymax_medgemma_l4.ipynb            # Colab L4 QLoRA -> GGUF Q4_K_M + Modelfile.baymax
+└── train_baymax_tts_l4.ipynb                 # Colab L4 open-licensed EN+ID Piper VITS -> ONNX
 scripts/
-└── build_baymax_blender.py       # Reproducible Blender bpy build & GLB export script
+├── build_baymax_blender.py                   # Blender 5.2 rig, 10-state clips & GLB export
+├── build_datasets.py                         # Bilingual dataset curation, validation & DATASET_CARD.md
+└── generate_sfx_assets.py                    # Deterministic Foley WAV generator
 src/baymax/
-├── brain.py                      # Ollama chat loop + honesty/safety prompt + gesture parser + tool dispatch
-├── cli.py                        # Text CLI with /image, /look, and /think commands
-├── session.py                    # Shared thread-safe agentic session (camera, chest screen, window tools)
-├── state.py                      # Pure-Python Baymax state machine, gesture channel & chest sanitizer
-├── tools.py                      # Deterministic BMI & local JSONL health log tools
-├── ui.py                         # Legacy 2D borderless Tkinter Baymax edge overlay (--ui-mode 2d)
-├── ui3d.py                       # Native pywebview 3D window host & loopback offline asset server
-├── web/                          # 100% offline Three.js PBR studio, HUD, vendored ESM & baymax.glb
-├── vision.py                     # In-memory image resize/encode & on-demand webcam snapshot
-├── vad.py                        # Streaming Silero VAD ONNX wrapper & endpoint state machine
-├── wake.py                       # openWakeWord listener & trigger/cooldown gate
-├── stt.py                        # Microphone capture (VAD & PTT) + faster-whisper STT
-├── tts.py                        # Pocket TTS voice cloning + sounddevice playback
-└── voice.py                      # Hands-free & manual voice loop with vision and 3D/2D UI integration
-tests/
-├── test_baymax_asset.py
-├── test_brain.py
-├── test_cli.py
-├── test_state.py
-├── test_stt.py
-├── test_tools.py
-├── test_ui.py
-├── test_ui3d.py
-├── test_vad.py
-├── test_vision.py
-├── test_voice.py
-└── test_wake.py
+├── brain.py                                  # Ollama chat loop, Section 4 persona guard & RAG injection
+├── bridge.py                                 # Pure-Python RFC 6455 WebSocket + IPC 10-state bridge
+├── cli.py                                    # Text CLI (/image, /look, /think)
+├── knowledge/medical_guidelines.json         # Offline grounded bilingual medical RAG corpus
+├── rag.py                                    # Offline BM25 Medical RAG with strict attribution
+├── router.py                                 # Deterministic pre-LLM emergency, exit lock & pain router
+├── session.py                                # Thread-safe session wiring router, RAG, tools & bridge
+├── sfx.py                                    # Non-blocking Foley SFX player
+├── state.py                                  # 10-state controller & 5-mode chest sanitizer
+├── stt.py                                    # Silero VAD + bilingual Faster-Whisper STT
+├── tools.py                                  # Local SQLite health logs, BMI history & JSONL migration
+├── tts.py                                    # Piper ONNX discovery, local TTS & <3 Hz RMS envelope
+├── ui.py                                     # Legacy 2D Tkinter edge overlay
+├── ui3d.py                                   # Native pywebview 3D window host & asset server
+├── vad.py                                    # Streaming Silero VAD ONNX wrapper
+├── vision.py                                 # In-memory webcam snapshot & image preprocessing
+├── voice.py                                  # Full end-to-end hands-free bilingual voice loop
+├── wake.py                                   # openWakeWord listener (hey_bay_max.onnx)
+└── web/                                      # Offline Three.js PBR studio, 1024px chest & baymax.glb
 ```

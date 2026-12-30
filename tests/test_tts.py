@@ -349,3 +349,33 @@ def test_baymax_tts_normalizes_indonesian_numbers_before_f5_synthesis():
 
     tts.speak("Pada tanggal 17 Desember skala nyeri Anda 5.")
     assert f5_calls == ["Pada tanggal tujuh belas Desember skala nyeri Anda lima."]
+
+
+def test_compute_lowpass_rms_envelope_and_piper_voice_discovery(tmp_path):
+    import math
+    from baymax.tts import compute_lowpass_rms_envelope, discover_piper_voice_models
+
+    sr = 24000
+    # Silence -> near zero RMS
+    silent = [0.0] * (sr // 2)
+    env_silent = compute_lowpass_rms_envelope(silent, sr, cutoff_hz=2.5, frame_hz=20.0)
+    assert len(env_silent) >= 8
+    assert max(env_silent) <= 0.01
+
+    # Speech-level sine burst -> smooth bounded [0, 1] envelope rising above 0.2
+    burst = [0.45 * math.sin(2.0 * math.pi * 130.0 * i / sr) for i in range(sr)]
+    env_burst = compute_lowpass_rms_envelope(burst, sr, cutoff_hz=2.5, frame_hz=20.0)
+    assert len(env_burst) >= 18
+    assert all(0.0 <= v <= 1.0 for v in env_burst)
+    assert max(env_burst) >= 0.25
+
+    # Discover open-licensed drop-in Piper ONNX voices under data/voices/
+    voices_dir = tmp_path / "voices"
+    voices_dir.mkdir()
+    for stem in ("en_US-baymax-calm", "id_ID-baymax-calm"):
+        (voices_dir / f"{stem}.onnx").write_bytes(b"fake-onnx")
+        (voices_dir / f"{stem}.onnx.json").write_text("{}", encoding="utf-8")
+
+    found = discover_piper_voice_models(voices_dir)
+    assert found["en"] == voices_dir / "en_US-baymax-calm.onnx"
+    assert found["id"] == voices_dir / "id_ID-baymax-calm.onnx"

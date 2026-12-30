@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import math
 from pathlib import Path
 import re
 import threading
@@ -10,6 +11,7 @@ import warnings
 
 DEFAULT_VOICE = Path("data/voice_ref.wav")
 DEFAULT_ID_VOICE = Path("data/baymax_indo.wav")
+DEFAULT_PIPER_VOICES_DIR = Path("data/voices")
 DEFAULT_ID_CONFIG = "hf://anak10thn/pocket-tts-indonesian/indonesian_6l.yaml"
 DEFAULT_ID_EOS_THRESHOLD = -6.0
 DEFAULT_ID_PROMPT_SECONDS = 10.0
@@ -657,6 +659,97 @@ def time_stretch_audio(samples: Any, sample_rate: int, speed: float) -> Any:
     return np.ascontiguousarray(np.concatenate(chunks).astype(np.float32, copy=False))
 
 
+def compute_lowpass_rms_envelope(
+    samples: Any,
+    sample_rate: int,
+    *,
+    cutoff_hz: float = 2.5,
+    frame_hz: float = 20.0,
+) -> list[float]:
+    """Extract a < 3 Hz low-pass filtered RMS speech envelope in [0.0, 1.0] for procedural head nods."""
+    sr = max(1, int(sample_rate))
+    hop = max(1, int(round(sr / max(1.0, float(frame_hz)))))
+    try:
+        total = len(samples)
+    except TypeError:
+        return []
+    if total == 0:
+        return []
+
+    # Strictly clamp cutoff below 3 Hz per Design Bible Section 2B
+    fc = max(0.5, min(2.9, float(cutoff_hz)))
+    dt = hop / sr
+    alpha = 1.0 - math.exp(-2.0 * math.pi * fc * dt)
+
+    envelope: list[float] = []
+    smoothed = 0.0
+    for start in range(0, total, hop):
+        end = min(total, start + hop)
+        chunk = samples[start:end]
+        n = end - start
+        if n <= 0:
+            continue
+        mean_sq = sum(float(v) * float(v) for v in chunk) / n
+        rms = math.sqrt(max(0.0, mean_sq))
+        # Scale natural speech RMS (~0.05..0.30) cleanly into [0.0, 1.0]
+        norm = min(1.0, rms * 3.0)
+        smoothed += (norm - smoothed) * alpha
+        envelope.append(round(max(0.0, min(1.0, smoothed)), 4))
+    return envelope
+
+
+def discover_piper_voice_models(
+    voices_dir: Path = DEFAULT_PIPER_VOICES_DIR,
+) -> dict[str, Path]:
+    """Discover optional open-licensed Piper ONNX voice drop-ins under data/voices/."""
+    vdir = Path(voices_dir)
+    if not vdir.is_dir():
+        return {}
+    found: dict[str, Path] = {}
+    candidates = sorted(vdir.glob("*.onnx"))
+    for lang, preferred, prefix in (
+        ("en", "en_US-baymax-calm.onnx", "en_"),
+        ("id", "id_ID-baymax-calm.onnx", "id_"),
+    ):
+        exact = vdir / preferred
+        if exact.is_file() and exact.with_suffix(".onnx.json").is_file():
+            found[lang] = exact
+            continue
+        for cand in candidates:
+            if cand.name.lower().startswith(prefix) and cand.with_suffix(".onnx.json").is_file():
+                found[lang] = cand
+                break
+    return found
+
+
+class PiperOnnxBackend:
+    """Fast CPU-only local Piper VITS ONNX backend for open-licensed Baymax voices."""
+
+    def __init__(self, model_path: Path) -> None:
+        from piper.voice import PiperVoice
+
+        self.model_path = Path(model_path)
+        self._voice = PiperVoice.load(str(self.model_path))
+        self.sample_rate = int(getattr(self._voice.config, "sample_rate", 22050))
+
+    def synthesize(self, text: str) -> tuple[Any, int]:
+        import numpy as np
+
+        chunks = []
+        for chunk in self._voice.synthesize(text):
+            arr = getattr(chunk, "audio_float_array", None)
+            if arr is not None:
+                chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1))
+            else:
+                pcm = getattr(chunk, "audio_int16_bytes", b"")
+                if pcm:
+                    chunks.append(np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0)
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), self.sample_rate
+        combined = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+        return np.ascontiguousarray(combined.astype(np.float32, copy=False)), self.sample_rate
+
+
 def _default_play(audio_np: Any, sample_rate: int) -> None:
     import sounddevice as sd
 
@@ -698,8 +791,17 @@ class BaymaxTTS:
         self.id_model: Any = None
         self.id_voice_state: Any = None
         self.id_sample_rate: int = self.sample_rate
+        self.piper_voices: dict[str, Any] = {}
 
-        if id_voice_path is not None:
+        # Prefer open-licensed Piper ONNX drop-ins in data/voices/ if present and piper-tts installed.
+        for lang_key, onnx_path in discover_piper_voice_models().items():
+            try:
+                self.piper_voices[lang_key] = PiperOnnxBackend(onnx_path)
+                print(f"[TTS] Piper ONNX ({lang_key}) aktif: {onnx_path.name}")
+            except Exception:
+                pass
+
+        if id_voice_path is not None and "id" not in self.piper_voices:
             id_path = Path(id_voice_path)
             if id_path.exists():
                 self._init_indonesian_backend(
@@ -772,31 +874,84 @@ class BaymaxTTS:
 
     @property
     def has_indonesian(self) -> bool:
-        return getattr(self, "id_f5", None) is not None or (
-            self.id_model is not None and self.id_voice_state is not None
+        piper_map = getattr(self, "piper_voices", None) or {}
+        return (
+            "id" in piper_map
+            or getattr(self, "id_f5", None) is not None
+            or (self.id_model is not None and self.id_voice_state is not None)
         )
 
     @property
     def id_backend_name(self) -> str:
+        piper_map = getattr(self, "piper_voices", None) or {}
+        if "id" in piper_map:
+            return "piper-onnx"
         if getattr(self, "id_f5", None) is not None:
             return "f5-tts"
         if self.id_model is not None and self.id_voice_state is not None:
             return "pocket-tts"
         return "none"
 
-    def speak(self, text: str, *, language: str | None = None) -> None:
+    def _play_with_rms(
+        self,
+        audio_np: Any,
+        sample_rate: int,
+        on_rms: Callable[[float], None] | None = None,
+    ) -> None:
+        if on_rms is None:
+            self._play_fn(audio_np, sample_rate)
+            return
+
+        stop_env = threading.Event()
+        envelope = compute_lowpass_rms_envelope(audio_np, sample_rate, cutoff_hz=2.5, frame_hz=20.0)
+
+        def _stream_env() -> None:
+            for val in envelope:
+                if stop_env.is_set():
+                    break
+                try:
+                    on_rms(val)
+                except Exception:
+                    break
+                if stop_env.wait(0.05):
+                    break
+
+        env_thread = threading.Thread(target=_stream_env, daemon=True)
+        env_thread.start()
+        try:
+            self._play_fn(audio_np, sample_rate)
+        finally:
+            stop_env.set()
+            env_thread.join(timeout=0.3)
+            try:
+                on_rms(0.0)
+            except Exception:
+                pass
+
+    def speak(
+        self,
+        text: str,
+        *,
+        language: str | None = None,
+        on_rms: Callable[[float], None] | None = None,
+    ) -> None:
         cleaned = re.sub(r"\s+", " ", (text or "").strip())
         if not cleaned:
             return
         lang = language or detect_speech_language(cleaned)
+        piper_map = getattr(self, "piper_voices", None) or {}
         if lang == "id" and self.has_indonesian:
             normalized_id = normalize_indonesian_for_tts(cleaned)
             if not normalized_id:
                 return
+            if "id" in piper_map:
+                audio_np, sr = piper_map["id"].synthesize(normalized_id)
+                self._play_with_rms(audio_np, sr, on_rms=on_rms)
+                return
             if getattr(self, "id_f5", None) is not None:
                 gen_text = normalized_id if normalized_id[-1] in ".!?" else f"{normalized_id}."
                 audio_np, sr = self.id_f5.synthesize(gen_text)
-                self._play_fn(audio_np, sr)
+                self._play_with_rms(audio_np, sr, on_rms=on_rms)
                 return
 
             id_speed = float(getattr(self, "id_speed", 1.0))
@@ -817,15 +972,20 @@ class BaymaxTTS:
                     raw_chunk = self.id_model.generate_audio(self.id_voice_state, sentence).numpy()
                     parts.append(time_stretch_audio(raw_chunk, self.id_sample_rate, id_speed))
                 combined = np.concatenate(parts) if len(parts) > 1 else parts[0]
-                self._play_fn(combined, self.id_sample_rate)
+                self._play_with_rms(combined, self.id_sample_rate, on_rms=on_rms)
                 return
 
             audio = self.id_model.generate_audio(self.id_voice_state, normalized_id)
-            self._play_fn(audio.numpy(), self.id_sample_rate)
+            self._play_with_rms(audio.numpy(), self.id_sample_rate, on_rms=on_rms)
+            return
+
+        if "en" in piper_map:
+            audio_np, sr = piper_map["en"].synthesize(cleaned)
+            self._play_with_rms(audio_np, sr, on_rms=on_rms)
             return
 
         audio = self.model.generate_audio(self.voice_state, cleaned)
-        self._play_fn(audio.numpy(), self.sample_rate)
+        self._play_with_rms(audio.numpy(), self.sample_rate, on_rms=on_rms)
 
 
 if __name__ == "__main__":

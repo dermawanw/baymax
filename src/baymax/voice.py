@@ -1,10 +1,14 @@
 import argparse
 from collections.abc import Callable
+import inspect
 import re
 import threading
 import time
 from baymax.brain import run_turn
+from baymax.bridge import BridgeEvent, StateBridge
+from baymax.rag import MedicalRAG
 from baymax.session import BaymaxSession
+from baymax.sfx import BaymaxSFXMixer
 from baymax.state import (
     BaymaxState,
     OverlayController,
@@ -345,6 +349,25 @@ def _emit_ui(controller: OverlayController | None, event: UIEvent) -> None:
         controller.emit(event)
 
 
+def _make_speak_callback(tts, bridge: StateBridge | None) -> Callable[[str], None]:
+    if bridge is None:
+        return tts.speak
+    try:
+        sig = inspect.signature(tts.speak)
+        supports_rms = "on_rms" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        supports_rms = False
+    if not supports_rms:
+        return tts.speak
+
+    def _speak_with_bridge(text: str) -> None:
+        tts.speak(text, on_rms=bridge.emit_rms)
+
+    return _speak_with_bridge
+
+
 def run_voice_loop(
     *,
     stt,
@@ -352,14 +375,22 @@ def run_voice_loop(
     wake=None,
     args: argparse.Namespace,
     controller: OverlayController | None = None,
+    bridge: StateBridge | None = None,
+    sfx: BaymaxSFXMixer | None = None,
+    rag: MedicalRAG | None = None,
     stop_event: threading.Event | None = None,
     input_fn: Callable[[str], str] = input,
     turn_fn: Callable[..., str] = run_turn,
     capture_fn: Callable[[int], bytes] = capture_webcam_bytes,
     session: BaymaxSession | None = None,
 ) -> None:
+    if bridge is not None and sfx is not None:
+        bridge.subscribe(lambda payload: sfx.play(payload.get("sfx")))
+
     active_session = session or BaymaxSession(
         controller=controller,
+        bridge=bridge,
+        rag=rag,
         system_prompt=VOICE_SYSTEM_PROMPT,
         vision_enabled=not args.no_vision,
         camera_index=args.camera,
@@ -367,6 +398,7 @@ def run_voice_loop(
         capture_fn=capture_fn,
         allow_window_control=controller is not None,
     )
+    speak_cb = _make_speak_callback(tts, bridge)
     first_turn = True
 
     try:
@@ -391,8 +423,23 @@ def run_voice_loop(
                     break
                 label, score = wake_result
                 print(f"[Wake] '{label}' terdeteksi ({score:.2f})")
+                if bridge is not None:
+                    bridge.publish(
+                        BridgeEvent(
+                            state="wake",
+                            chest_screen="OFF",
+                            sfx="vinyl_rub",
+                            subtitle="Ready",
+                        )
+                    )
+                elif sfx is not None:
+                    sfx.play("vinyl_rub")
 
             first_turn = False
+            if bridge is not None:
+                bridge.publish(
+                    BridgeEvent(state="listening", chest_screen="OFF", subtitle="Listening")
+                )
             _emit_ui(
                 controller,
                 UIEvent(
@@ -411,19 +458,11 @@ def run_voice_loop(
             if not user_text:
                 print("(Tidak ada ucapan terdeteksi)\n")
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE))
+                if bridge is not None:
+                    bridge.publish(BridgeEvent(state="idle", chest_screen="OFF"))
                 continue
 
             print(f"Kamu   : {user_text}")
-            if is_exit_command(user_text):
-                print(f"Baymax : {EXIT_REPLY}\n")
-                _emit_ui(
-                    controller,
-                    UIEvent(BaymaxState.SPEAKING, subtitle=EXIT_REPLY, gesture="wave"),
-                )
-                tts.speak(EXIT_REPLY)
-                _emit_ui(controller, UIEvent(BaymaxState.IDLE, shutdown=True))
-                break
-
             if (
                 controller is not None
                 and controller.health_panel_open
@@ -439,7 +478,7 @@ def run_voice_loop(
                         gesture="nod",
                     ),
                 )
-                tts.speak(CLOSE_PANEL_REPLY)
+                speak_cb(CLOSE_PANEL_REPLY)
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE))
                 continue
 
@@ -449,11 +488,20 @@ def run_voice_loop(
                     controller,
                     UIEvent(BaymaxState.SPEAKING, subtitle=MINIMIZE_REPLY, gesture="nod"),
                 )
-                tts.speak(MINIMIZE_REPLY)
+                speak_cb(MINIMIZE_REPLY)
                 _emit_ui(controller, UIEvent(BaymaxState.IDLE, minimize_window=True))
                 continue
 
             if is_vision_command(user_text) and not args.no_vision:
+                if bridge is not None:
+                    bridge.publish(
+                        BridgeEvent(
+                            state="scanning",
+                            chest_screen="BODY_SCAN",
+                            sfx="scan_chime",
+                            subtitle="Looking",
+                        )
+                    )
                 _emit_ui(
                     controller,
                     UIEvent(
@@ -473,7 +521,7 @@ def run_voice_loop(
                 print(f"Baymax : {vision_notice}\n")
                 if vision_notice == VISION_ERROR_REPLY:
                     _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Camera error"))
-                    tts.speak(vision_notice)
+                    speak_cb(vision_notice)
                 else:
                     _emit_ui(
                         controller,
@@ -483,7 +531,7 @@ def run_voice_loop(
                             gesture="calm",
                         ),
                     )
-                    tts.speak(vision_notice)
+                    speak_cb(vision_notice)
                     _emit_ui(controller, UIEvent(BaymaxState.IDLE))
                 continue
             if images is not None:
@@ -494,12 +542,16 @@ def run_voice_loop(
                 outcome = active_session.run_user_turn(
                     user_text,
                     images=images,
-                    speak_fn=tts.speak,
+                    speak_fn=speak_cb,
                     fallback_pain_scale_fn=reply_asks_pain_scale,
                     auto_idle=True,
                 )
             except ConnectionError:
                 print("[Error] Gagal terhubung ke Ollama. Pastikan Ollama sedang berjalan.\n")
+                if bridge is not None:
+                    bridge.publish(
+                        BridgeEvent(state="low_battery", chest_screen="MEDICAL_DATA", subtitle="Ollama offline")
+                    )
                 _emit_ui(controller, UIEvent(BaymaxState.ERROR, subtitle="Ollama offline"))
                 continue
 
@@ -547,19 +599,29 @@ def main(argv: list[str] | None = None) -> None:
         ui_info = ""
     print(f"Baymax siap ({time.perf_counter() - t0:.1f}s), mode: {mode_info}{ui_info}. Tekan Ctrl+C untuk keluar.\n")
 
+    rag = MedicalRAG()
+    sfx = BaymaxSFXMixer()
     if not args.ui:
-        run_voice_loop(stt=stt, tts=tts, wake=wake, args=args)
+        run_voice_loop(stt=stt, tts=tts, wake=wake, args=args, sfx=sfx, rag=rag)
         return
 
     stop_event = threading.Event()
     controller = OverlayController(hide_delay_s=args.hide_delay, show_idle=args.show_idle)
+    bridge = StateBridge(host="127.0.0.1", port=0) if args.ui_mode == "3d" else None
+    if bridge is not None:
+        bridge.start()
+        bridge.subscribe(lambda payload: sfx.play(payload.get("sfx")))
+
     shared_session = BaymaxSession(
         controller=controller,
+        bridge=bridge,
+        rag=rag,
         system_prompt=VOICE_SYSTEM_PROMPT,
         vision_enabled=not args.no_vision,
         camera_index=args.camera,
         allow_window_control=True,
     )
+    speak_cb = _make_speak_callback(tts, bridge)
     if args.ui_mode == "2d":
         from baymax.ui import BaymaxOverlayApp
 
@@ -569,9 +631,10 @@ def main(argv: list[str] | None = None) -> None:
 
         app = Baymax3DWindowApp(
             controller,
+            bridge=bridge,
             on_close=stop_event.set,
             on_user_message=create_interactive_chat_handler(
-                shared_session, controller, speak_fn=tts.speak
+                shared_session, controller, speak_fn=speak_cb
             ),
             is_chat_busy=lambda: shared_session.is_busy,
         )
@@ -584,6 +647,9 @@ def main(argv: list[str] | None = None) -> None:
             "wake": wake,
             "args": args,
             "controller": controller,
+            "bridge": bridge,
+            "sfx": sfx if bridge is None else None,
+            "rag": rag,
             "stop_event": stop_event,
             "session": shared_session,
         },
@@ -598,6 +664,8 @@ def main(argv: list[str] | None = None) -> None:
         stop_event.set()
         controller.request_shutdown()
         worker.join(timeout=1.0)
+        if bridge is not None:
+            bridge.stop()
 
 
 if __name__ == "__main__":

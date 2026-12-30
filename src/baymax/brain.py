@@ -1,6 +1,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import functools
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -8,7 +9,7 @@ from ollama import chat
 from baymax.router import detect_utterance_language
 from baymax.tools import TOOL_REGISTRY
 
-MODEL_NAME = "medgemma2:e4b"
+MODEL_NAME = os.environ.get("BAYMAX_OLLAMA_MODEL", "medgemma2:e4b")
 
 VALID_GESTURES: frozenset[str] = frozenset(
     {"wave", "explain", "comfort", "nod", "curious", "calm"}

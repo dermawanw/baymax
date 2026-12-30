@@ -7,7 +7,8 @@ from faster_whisper import WhisperModel
 from baymax.vad import FRAME_SAMPLES, SAMPLE_RATE, SileroVAD, SpeechEndpointDetector
 
 INITIAL_PROMPT = (
-    "Hello Baymax. Halo Baymax. Log a health note, pain scale 1 to 10, "
+    "Hello Baymax. Halo Baymax. Ow, ouch, aduh, sakit. "
+    "Log a health note, pain scale 1 to 10, "
     "calculate my BMI, weight in kilograms, height in centimeters. "
     "Show my recent health logs, health history, close health logs, "
     "hide health history, close panel, dismiss. "
@@ -16,8 +17,8 @@ INITIAL_PROMPT = (
     "lima, enam, tujuh, delapan, sembilan, sepuluh. "
     "Minimize window, hide Baymax, step back, sembunyi dulu. "
     "Look at this, what do you see, can you see me, look again, coba lihat ini. "
-    "Kenapa penyebab ini terjadi, sakit kepala, pusing, demam, konsultasi dokter. "
-    "Stop your system, I am satisfied with my care."
+    "Kenapa penyebab ini terjadi, sakit kepala, pusing, demam, nyeri dada, sesak napas, pingsan, stroke, konsultasi dokter. "
+    "I am satisfied with my care. Saya puas dengan perawatan saya."
 )
 
 

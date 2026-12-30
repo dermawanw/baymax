@@ -201,6 +201,7 @@ def test_run_voice_loop_emits_states_opens_and_closes_health_panel_and_exits():
             "Show my recent health logs.",
             "Close health logs.",
             "Stop your system.",
+            "I am satisfied with my care.",
         ]
     )
 
@@ -263,7 +264,8 @@ def test_run_voice_loop_emits_states_opens_and_closes_health_panel_and_exits():
     assert states_seen[-1].shutdown is True
     assert ctrl.shutdown_requested is True
     assert CLOSE_PANEL_REPLY in spoken
-    assert EXIT_REPLY in spoken
+    assert any("cannot deactivate until you say you are satisfied" in s.lower() for s in spoken)
+    assert any("deactivate" in s.lower() and "goodbye" in s.lower() for s in spoken)
 
 
 def test_run_voice_loop_preserves_error_state_without_immediate_idle_overwrite():
@@ -279,7 +281,7 @@ def test_run_voice_loop_preserves_error_state_without_immediate_idle_overwrite()
 
     ctrl.emit = recording_emit
 
-    transcripts = iter(["Hello Baymax", "Stop your system"])
+    transcripts = iter(["Hello Baymax", "I am satisfied with my care."])
 
     class _FakeSTT:
         def record_vad(self, *, stop_event=None):
@@ -331,7 +333,7 @@ def test_run_voice_loop_handles_vision_error_tool_error_and_ignores_close_when_p
             "Close panel.",  # Panel is closed: must go to turn_fn, not close_health_logs
             "Look at this.",  # Camera fails -> ERROR state
             "Show my health logs.",  # Tool returns error string -> health_logs_error
-            "Stop your system.",
+            "I am satisfied with my care.",
         ]
     )
 
@@ -433,7 +435,7 @@ def test_run_voice_loop_emits_summon_and_handles_voice_minimize_command():
 
     ctrl.emit = recording_emit
 
-    transcripts = iter(["Minimize window.", "Stop your system."])
+    transcripts = iter(["Minimize window.", "I am satisfied with my care."])
 
     class _FakeSTT:
         def record_vad(self, *, stop_event=None):
@@ -473,7 +475,7 @@ def test_run_voice_loop_emits_summon_and_handles_voice_minimize_command():
 
     # Without a UI controller, "Minimize window." is not intercepted.
     no_ui_turns = []
-    no_ui_transcripts = iter(["Minimize window.", "Stop your system."])
+    no_ui_transcripts = iter(["Minimize window.", "I am satisfied with my care."])
 
     class _FakeSTT2:
         def record_vad(self, *, stop_event=None):
@@ -570,7 +572,7 @@ def test_reply_asks_pain_scale_and_voice_loop_emits_chest_screen_for_tools_and_p
             "My head hurts.",
             "Log a headache pain scale 4.",
             "Calculate my BMI 65 kg 172 cm.",
-            "Stop your system.",
+            "I am satisfied with my care.",
         ]
     )
 
@@ -675,7 +677,7 @@ def test_run_voice_loop_passes_extra_tools_emits_gesture_and_handles_agentic_min
     transcripts = iter(
         [
             "Kenapa kepala saya pusing kalau kurang tidur? Sembunyi dulu habis jawab ya.",
-            "Stop your system.",
+            "I am satisfied with my care.",
         ]
     )
 
