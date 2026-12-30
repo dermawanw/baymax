@@ -15,21 +15,26 @@ from baymax.bridge import (
 )
 
 
-def _ws_read_text_frame(sock: socket.socket) -> str:
-    header = sock.recv(2)
-    assert len(header) == 2
+def _ws_read_exact(sock: socket.socket, buf: bytearray, n: int) -> bytes:
+    while len(buf) < n:
+        chunk = sock.recv(4096)
+        assert chunk
+        buf.extend(chunk)
+    out = bytes(buf[:n])
+    del buf[:n]
+    return out
+
+
+def _ws_read_text_frame(sock: socket.socket, buf: bytearray) -> str:
+    header = _ws_read_exact(sock, buf, 2)
     b0, b1 = header[0], header[1]
     assert (b0 & 0x0F) == 0x01  # text frame
     length = b1 & 0x7F
     if length == 126:
-        length = struct.unpack("!H", sock.recv(2))[0]
+        length = struct.unpack("!H", _ws_read_exact(sock, buf, 2))[0]
     elif length == 127:
-        length = struct.unpack("!Q", sock.recv(8))[0]
-    data = b""
-    while len(data) < length:
-        chunk = sock.recv(length - len(data))
-        assert chunk
-        data += chunk
+        length = struct.unpack("!Q", _ws_read_exact(sock, buf, 8))[0]
+    data = _ws_read_exact(sock, buf, length)
     return data.decode("utf-8")
 
 
@@ -113,12 +118,19 @@ def test_state_bridge_ipc_and_live_websocket_broadcast():
                 f"Sec-WebSocket-Version: 13\r\n\r\n"
             ).encode("ascii")
             sock.sendall(handshake)
-            response = sock.recv(1024).decode("ascii")
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(1024)
+                assert chunk
+                buf.extend(chunk)
+            hdr_end = buf.index(b"\r\n\r\n") + 4
+            response = bytes(buf[:hdr_end]).decode("ascii")
+            del buf[:hdr_end]
             assert "101 Switching Protocols" in response
             assert f"Sec-WebSocket-Accept: {expected_accept}" in response
 
             # Initial snapshot is sent immediately upon connect
-            first = json.loads(_ws_read_text_frame(sock))
+            first = json.loads(_ws_read_text_frame(sock, buf))
             assert first["state"] == "idle"
             assert first["chest_screen"] == "OFF"
 
@@ -133,7 +145,7 @@ def test_state_bridge_ipc_and_live_websocket_broadcast():
                     subtitle="Rate your pain.",
                 )
             )
-            ws_msg = json.loads(_ws_read_text_frame(sock))
+            ws_msg = json.loads(_ws_read_text_frame(sock, buf))
             assert ws_msg["state"] == "pain_scale"
             assert ws_msg["chest_screen"] == "PAIN_SCALE"
             assert ws_msg["highlight"] == 4
@@ -143,7 +155,7 @@ def test_state_bridge_ipc_and_live_websocket_broadcast():
 
             # RMS streaming update preserves active state while updating speech_rms
             bridge.emit_rms(0.62)
-            rms_msg = json.loads(_ws_read_text_frame(sock))
+            rms_msg = json.loads(_ws_read_text_frame(sock, buf))
             assert rms_msg["state"] == "pain_scale"
             assert rms_msg["speech_rms"] == 0.62
             assert rms_msg["sfx"] is None
