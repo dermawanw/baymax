@@ -219,6 +219,10 @@ def test_extract_gesture_and_clean_reply_strips_all_tags_and_validates_name():
         "Halo Baymax!",
     )
     assert brain.extract_gesture_and_clean_reply("[gesture:dance] Halo!") == (None, "Halo!")
+    assert brain.extract_gesture_and_clean_reply("[gesture:':] Skala nyeri 6.") == (
+        None,
+        "Skala nyeri 6.",
+    )
     assert brain.extract_gesture_and_clean_reply("Halo tanpa tag.") == (None, "Halo tanpa tag.")
 
 
@@ -332,3 +336,84 @@ def test_run_turn_injects_grounded_rag_context_ephemerally(monkeypatch):
     # RAG reference must stay ephemeral and never pollute persistent chat history
     assert len(history) == 2
     assert all("MedlinePlus" not in m["content"] for m in history)
+
+
+def test_run_turn_uses_low_temperature_for_finetuned_baymax_model(monkeypatch):
+    captured_opts = []
+
+    def fake_chat(**kwargs):
+        captured_opts.append(dict(kwargs.get("options", {})))
+        return _fake_response("[gesture:calm] Hello.")
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+    monkeypatch.setattr(brain, "MODEL_NAME", "baymax-medgemma")
+    brain.run_turn([], "Hello Baymax.")
+    assert captured_opts == [{"num_ctx": 4096, "temperature": 0.3}]
+
+
+def test_run_turn_recovers_from_ollama_tool_parse_500_by_retrying_without_tools(monkeypatch):
+    class FakeResponseError(Exception):
+        def __init__(self, message: str, status_code: int = 500):
+            super().__init__(message)
+            self.status_code = status_code
+
+    calls = []
+
+    def fake_chat(**kwargs):
+        calls.append({"tools": kwargs.get("tools")})
+        if len(calls) == 1:
+            raise FakeResponseError(
+                'invalid arguments in call to tool "show_chest_screen": invalid character \',\' after object key',
+                status_code=500,
+            )
+        return _fake_response(
+            "[gesture:explain] Please rest, drink water, and consult a doctor if symptoms persist."
+        )
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+    history: list[dict] = []
+    reply = brain.run_turn(history, "What gentle steps are safe while I wait?")
+
+    assert "consult a doctor" in reply
+    assert len(calls) == 2
+    assert calls[0]["tools"]
+    assert not calls[1]["tools"]
+    assert history[-1] == {"role": "assistant", "content": reply}
+
+
+def test_run_turn_retries_once_without_tools_when_model_returns_empty_reply(monkeypatch):
+    calls = []
+
+    def fake_chat(**kwargs):
+        calls.append({"tools": kwargs.get("tools")})
+        if len(calls) == 1:
+            return _fake_response("")
+        return _fake_response(
+            "[gesture:explain] Batuk ringan dapat diredakan dengan minum air hangat dan berkonsultasi dengan dokter."
+        )
+
+    monkeypatch.setattr(brain, "chat", fake_chat)
+    history: list[dict] = []
+    reply = brain.run_turn(history, "Apa langkah awal aman untuk batuk ringan?")
+
+    assert "minum air hangat" in reply
+    assert len(calls) == 2
+    assert calls[0]["tools"]
+    assert not calls[1]["tools"]
+
+
+def test_run_turn_does_not_swallow_connection_or_404_errors(monkeypatch):
+    import pytest
+
+    class FakeNotFoundError(Exception):
+        def __init__(self, message: str, status_code: int = 404):
+            super().__init__(message)
+            self.status_code = status_code
+
+    monkeypatch.setattr(
+        brain,
+        "chat",
+        lambda **_: (_ for _ in ()).throw(FakeNotFoundError("model not found", status_code=404)),
+    )
+    with pytest.raises(FakeNotFoundError):
+        brain.run_turn([], "Hello")

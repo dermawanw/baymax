@@ -85,3 +85,18 @@ def test_default_repo_sfx_assets_exist_and_pcm_helper_works():
     assert len(synthesize_sfx_pcm16("ui_pop")) > 0
     for name in SFX_NAMES:
         assert (DEFAULT_SFX_DIR / f"{name}.wav").is_file()
+
+
+def test_vinyl_rub_and_air_release_are_smooth_tones_without_white_noise_static():
+    import struct
+
+    for name in ("vinyl_rub", "air_release"):
+        pcm = synthesize_sfx_pcm16(name)
+        n = len(pcm) // 2
+        samples = [s / 32768.0 for s in struct.unpack(f"<{n}h", pcm)]
+        sig_rms = math.sqrt(sum(s * s for s in samples) / max(1, n))
+        diffs = [samples[i] - samples[i - 1] for i in range(1, n)]
+        diff_rms = math.sqrt(sum(d * d for d in diffs) / max(1, len(diffs)))
+        roughness_ratio = diff_rms / max(sig_rms, 1e-9)
+        assert roughness_ratio < 0.20, f"{name} sounds like harsh static noise (roughness={roughness_ratio:.3f})"
+

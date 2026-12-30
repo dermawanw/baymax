@@ -2,5 +2,6 @@
 __pycache__/
 *.pyc
 data/
+models/
 .pytest_cache/
 *.blend1

@@ -124,3 +124,56 @@ def test_update_health_note_updates_latest_and_specific_entry_and_schema(tmp_pat
     schema = convert_function_to_tool(tools.update_health_note).function.parameters
     for pname, pinfo in schema.properties.items():
         assert "," not in str(pinfo.type), f"Invalid multi-type schema for {pname}: {pinfo.type}"
+
+
+def test_tool_docstrings_are_english_neutral_to_prevent_bilingual_code_switching():
+    for name, fn in tools.TOOL_REGISTRY.items():
+        doc = (fn.__doc__ or "").strip()
+        assert doc, f"Missing docstring on {name}"
+        first_line = doc.splitlines()[0].lower()
+        assert not any(
+            id_word in first_line for id_word in ("hitung ", "catat ", "perbarui ", "ambil ")
+        ), f"Indonesian-only tool docstring on {name} causes EN->ID code-switching: {first_line!r}"
+
+
+def test_delete_health_note_and_custom_note_date_support(tmp_path, monkeypatch):
+    from ollama._utils import convert_function_to_tool
+
+    db_path = tmp_path / "health_log.db"
+    monkeypatch.setattr(tools, "DB_FILE", db_path)
+    monkeypatch.setattr(tools, "LOG_FILE", tmp_path / "missing.jsonl")
+
+    # Deleting from empty DB returns clean error
+    empty_del = json.loads(tools.delete_health_note())
+    assert empty_del["status"] == "error"
+
+    # Log with custom date ("3 Januari" / ISO "2027-01-03")
+    saved1 = json.loads(tools.log_health_note("Kontrol rutin dokter", pain_scale=0, note_date="3 Januari 2027"))
+    assert saved1["status"] == "saved"
+    assert saved1["entry"]["timestamp"].startswith("2027-01-03")
+
+    saved2 = json.loads(tools.log_health_note("Sering makan manis", pain_scale=0))
+    assert saved2["status"] == "saved"
+
+    # Update date on an existing entry
+    updated = json.loads(tools.update_health_note(note_date="2027-01-05", entry_index=-1))
+    assert updated["status"] == "updated"
+    assert updated["entry"]["timestamp"].startswith("2027-01-05")
+    assert updated["entry"]["note"] == "Sering makan manis"
+
+    # Delete latest entry (-1)
+    deleted = json.loads(tools.delete_health_note(entry_index=-1))
+    assert deleted["status"] == "deleted"
+    assert deleted["deleted_entry"]["note"] == "Sering makan manis"
+    assert len(deleted["entries"]) == 1
+    assert deleted["entries"][0]["note"] == "Kontrol rutin dokter"
+
+    # Persisted deletion check + schema validity
+    remaining = json.loads(tools.get_recent_health_logs(limit=10))
+    assert remaining["count"] == 1
+    assert "delete_health_note" in tools.TOOL_REGISTRY
+
+    for fn in (tools.log_health_note, tools.update_health_note, tools.delete_health_note):
+        schema = convert_function_to_tool(fn).function.parameters
+        for pname, pinfo in schema.properties.items():
+            assert "," not in str(pinfo.type), f"Invalid multi-type schema for {fn.__name__}.{pname}: {pinfo.type}"

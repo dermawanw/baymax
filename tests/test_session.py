@@ -423,3 +423,62 @@ def test_session_exit_confirmed_plays_air_release_after_goodbye_tts_and_keeps_st
         i for i, item in enumerate(timeline) if item[0] == "bridge" and item[1] == "deactivating" and item[2] == "air_release"
     )
     assert deact_idx > tts_idx, f"air_release fired before goodbye TTS finished: {timeline}"
+
+
+def test_session_injects_pain_scale_followup_instruction_only_on_next_turn():
+    captured_prompts: list[str] = []
+
+    def fake_turn(history, user_text, *, system_prompt="", **kwargs):
+        captured_prompts.append(system_prompt)
+        return "I have logged your knee pain at level 6."
+
+    session = BaymaxSession(turn_fn=fake_turn)
+    out1 = session.run_user_turn("Ow, my knee!")
+    assert "one to ten" in out1.reply.lower()
+    assert captured_prompts == []
+
+    # Turn 2 immediately after pain trigger must carry explicit log_health_note follow-up hint
+    session.run_user_turn("It is about 6.")
+    assert len(captured_prompts) == 1
+    assert "log_health_note" in captured_prompts[0]
+    assert "pain_scale" in captured_prompts[0]
+    assert "PAIN SCALE FOLLOW-UP" in captured_prompts[0]
+
+    # Turn 3 must NOT leak the ephemeral pain follow-up instruction
+    session.run_user_turn("Thank you.")
+    assert len(captured_prompts) == 2
+    assert "PAIN SCALE FOLLOW-UP" not in captured_prompts[1]
+
+
+def test_session_accepts_short_satisfaction_immediately_after_exit_lock():
+    llm_calls: list[str] = []
+
+    def fail_if_called(history, user_text, **kwargs):
+        llm_calls.append(user_text)
+        return "LLM reply"
+
+    session = BaymaxSession(turn_fn=fail_if_called)
+    out1 = session.run_user_turn("Stop your system.")
+    assert out1.pending_action is None
+    assert "satisfied with your care" in out1.reply.lower()
+
+    out2 = session.run_user_turn("Saya sangat puas.")
+    assert out2.pending_action == "shutdown"
+    assert llm_calls == []
+
+
+
+def test_session_injects_active_response_language_lock_per_turn():
+    captured_prompts: list[str] = []
+
+    def fake_turn(history, user_text, *, system_prompt="", **kwargs):
+        captured_prompts.append(system_prompt)
+        return "OK"
+
+    session = BaymaxSession(turn_fn=fake_turn)
+    session.run_user_turn("Hitung BMI saya dengan berat 70 kg dan tinggi 175 cm.")
+    assert "ACTIVE RESPONSE LANGUAGE: Bahasa Indonesia" in captured_prompts[0]
+
+    session.run_user_turn("Show my recent health logs please.")
+    assert "ACTIVE RESPONSE LANGUAGE: English" in captured_prompts[1]
+    assert "Bahasa Indonesia" not in captured_prompts[1].split("ACTIVE RESPONSE LANGUAGE:")[-1]

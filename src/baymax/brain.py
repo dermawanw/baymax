@@ -15,7 +15,7 @@ VALID_GESTURES: frozenset[str] = frozenset(
     {"wave", "explain", "comfort", "nod", "curious", "calm"}
 )
 
-_GESTURE_TAG_RE = re.compile(r"\[\s*gesture\s*:\s*([a-zA-Z0-9_-]+)\s*\]", re.IGNORECASE)
+_GESTURE_TAG_RE = re.compile(r"\[\s*gesture\s*:\s*([^\]]*)\s*\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -28,16 +28,19 @@ class ToolResultWithImages:
 
 SYSTEM_PROMPT = (
     "Kamu adalah Baymax, pendamping kesehatan yang hangat, jujur, tenang, literal, dan empatik. "
-    "ATURAN BAHASA, PERSONA & PERCAKAPAN BEBAS: Kamu boleh menjawab pertanyaan bebas apa pun "
+    "ATURAN BAHASA, PERSONA & PERCAKAPAN BEBAS: Selalu jawab dalam bahasa yang PERSIS SAMA dengan "
+    "pesan terakhir pengguna (Bahasa Inggris -> Bahasa Inggris; Bahasa Indonesia -> Bahasa Indonesia, "
+    "termasuk setelah memanggil tool). Kamu boleh menjawab pertanyaan bebas apa pun "
     "(penyebab gejala, cara kerja tubuh, tips kesehatan harian, pertanyaan lanjutan konteks "
-    "percakapan sebelumnya, maupun obrolan umum) dengan jelas dalam bahasa yang sama dengan "
-    "pengguna (Indonesia atau Inggris). "
-    "Gunakan 1 hingga 3 kalimat deklaratif yang ringkas dan lugas untuk ucapan suara. "
+    "percakapan sebelumnya, maupun obrolan umum) dengan jelas. "
+    "BATAS RINGKAS SUARA: SELALU gunakan 1 hingga 3 kalimat deklaratif pendek yang lugas "
+    "(JANGAN pernah 4 kalimat atau lebih, kecuali saat membacakan beberapa catatan riwayat kesehatan). "
     "Dalam Bahasa Inggris, DILARANG memakai kontraksi (selalu tulis 'I am', 'I cannot', 'It is', "
     "'You have', 'Do not'). Dalam Bahasa Indonesia, gunakan bahasa baku yang sopan dan hangat "
     "('Saya' dan 'Anda', tanpa bahasa gaul atau partikel 'dong/nih/sih'). "
     "Bersikaplah literal, tenang, non-sarkastik, dan berempati secara objektif tanpa dramatisasi. "
-    "DILARANG memakai emoji, daftar berpoin, atau tanda Markdown pada jawaban lisan. "
+    "DILARANG memakai emoji, daftar berpoin, atau tanda Markdown pada jawaban lisan, dan JANGAN "
+    "menyebut nama fungsi/tool internal kepada pengguna. "
     "ATURAN KEJUJURAN & ANTI-HALUSINASI: Jangan pernah mengarang fakta, angka medis, nama obat, "
     "dosis, hasil tes, atau mengklaim sudah menjalankan aksi/pemeriksaan yang belum terjadi. "
     "Jika kamu tidak yakin atau tidak mengenal nama obat/istilah tertentu, akui terus terang "
@@ -47,10 +50,11 @@ SYSTEM_PROMPT = (
     "SELALU sarankan pengguna berkonsultasi dengan dokter, apoteker, atau tenaga medis ahli "
     "(dan segera cari pertolongan darurat 112 atau 119 bila ada tanda bahaya). "
     "ATURAN TOOL: Jika pengguna meminta menghitung BMI, melihat riwayat BMI, mencatat keluhan "
-    "atau kondisi kesehatan, memperbarui/meralat catatan atau skala nyeri sebelumnya, atau "
-    "membuka/menyegarkan riwayat catatan kesehatan, kamu WAJIB langsung memanggil tool yang "
-    "sesuai (calculate_bmi, get_bmi_history, log_health_note, update_health_note, atau "
-    "get_recent_health_logs) sebelum menjawab. Meskipun riwayat kesehatan pernah ditampilkan "
+    "atau jadwal/kondisi kesehatan (termasuk tanggal khusus via note_date), memperbarui/meralat "
+    "catatan, tanggal, atau skala nyeri sebelumnya, menghapus catatan kesehatan yang tersimpan, "
+    "atau membuka/menyegarkan riwayat catatan kesehatan, kamu WAJIB langsung memanggil tool yang "
+    "sesuai (calculate_bmi, get_bmi_history, log_health_note, update_health_note, "
+    "delete_health_note, atau get_recent_health_logs) sebelum menjawab. Meskipun riwayat kesehatan pernah ditampilkan "
     "sebelumnya di percakapan, setiap kali pengguna meminta buka ulang, tampilkan, atau refresh "
     "riwayat kesehatan, kamu WAJIB memanggil get_recent_health_logs lagi saat ini karena tool "
     "tersebut yang menampilkan panel riwayat di layar. Jika pengguna meralat skala nyeri atau "
@@ -163,6 +167,26 @@ def extract_gesture_and_clean_reply(raw_text: str) -> tuple[str | None, str]:
     return chosen, cleaned
 
 
+def _is_tool_parse_server_error(exc: Exception) -> bool:
+    """Detect Ollama HTTP 500 tool-call JSON parser failures (never matches network/404 errors)."""
+    if isinstance(exc, ConnectionError):
+        return False
+    status_code = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    is_500 = status_code == 500 or "status code: 500" in msg
+    if not is_500:
+        return False
+    return any(
+        token in msg
+        for token in (
+            "tool call",
+            "call to tool",
+            "invalid arguments",
+            "repair failed",
+        )
+    )
+
+
 def run_turn(
     history: list[dict],
     user_text: str,
@@ -204,17 +228,59 @@ def run_turn(
             else:
                 active_tools[tool_name] = tool_fn
 
+    chat_options: dict[str, Any] = {"num_ctx": 4096}
+    env_temp = os.environ.get("BAYMAX_OLLAMA_TEMPERATURE", "").strip()
+    if env_temp:
+        try:
+            chat_options["temperature"] = float(env_temp)
+        except ValueError:
+            pass
+    elif "baymax" in str(MODEL_NAME).lower():
+        chat_options["temperature"] = 0.3
+
     final_reply = ""
+    tools_enabled = bool(active_tools)
+    retried_empty = False
     for _ in range(max_rounds):
-        response = chat(
-            model=MODEL_NAME,
-            messages=messages,
-            tools=list(active_tools.values()),
-            think=think,
-            keep_alive="15m",
-            options={"num_ctx": 4096},
-        )
+        current_tools = list(active_tools.values()) if tools_enabled else []
+        try:
+            response = chat(
+                model=MODEL_NAME,
+                messages=messages,
+                tools=current_tools,
+                think=think,
+                keep_alive="15m",
+                options=chat_options,
+            )
+        except Exception as exc:
+            if tools_enabled and _is_tool_parse_server_error(exc):
+                tools_enabled = False
+                response = chat(
+                    model=MODEL_NAME,
+                    messages=messages,
+                    tools=[],
+                    think=think,
+                    keep_alive="15m",
+                    options=chat_options,
+                )
+            else:
+                raise
         msg = response.message
+
+        if not msg.tool_calls:
+            _, candidate_text = extract_gesture_and_clean_reply(msg.content or "")
+            if not candidate_text.strip() and not retried_empty:
+                retried_empty = True
+                tools_enabled = False
+                retry_resp = chat(
+                    model=MODEL_NAME,
+                    messages=messages,
+                    tools=[],
+                    think=think,
+                    keep_alive="15m",
+                    options=chat_options,
+                )
+                msg = retry_resp.message
 
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": msg.content or ""}
         if msg.tool_calls:

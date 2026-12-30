@@ -379,3 +379,69 @@ def test_compute_lowpass_rms_envelope_and_piper_voice_discovery(tmp_path):
     found = discover_piper_voice_models(voices_dir)
     assert found["en"] == voices_dir / "en_US-baymax-calm.onnx"
     assert found["id"] == voices_dir / "id_ID-baymax-calm.onnx"
+
+
+def test_normalize_indonesian_for_tts_handles_decimal_ranges_emergency_numbers_and_acronyms():
+    from baymax.tts import normalize_indonesian_for_tts
+
+    bmi_range = normalize_indonesian_for_tts(
+        "Indeks Massa Tubuh (BMI) Anda adalah 22,86 kg/m^2, yang termasuk dalam rentang normal (18,5 - 24,9 kg/m^2)."
+    )
+    assert "Indeks Massa Tubuh Anda" in bmi_range
+    assert "BMI" not in bmi_range
+    assert "delapan belas koma lima sampai dua puluh empat koma sembilan kilogram per meter persegi" in bmi_range
+    assert "delapan belas,lima" not in bmi_range
+    assert " ." not in bmi_range
+    assert not any(ch.isdigit() for ch in bmi_range)
+
+    emergency = normalize_indonesian_for_tts(
+        "Mohon segera hubungi layanan darurat 112/119, atau segera menuju IGD rumah sakit terdekat."
+    )
+    assert "satu satu dua atau satu satu sembilan" in emergency
+    assert "seratus dua belas" not in emergency
+    assert "seratus sembilan belas" not in emergency
+    assert "instalasi gawat darurat" in emergency
+    assert "IGD" not in emergency
+
+    standalone_em = normalize_indonesian_for_tts(
+        "Segera hubungi 112 atau 119 dan periksa ke dokter/apoteker atau UGD. Menurut WHO, hindari obat OTC."
+    )
+    assert "satu satu dua atau satu satu sembilan" in standalone_em
+    assert "dokter atau apoteker" in standalone_em
+    assert "unit gawat darurat" in standalone_em
+    assert "we ha o" in standalone_em
+    assert "obat bebas" in standalone_em
+
+    drug_code = normalize_indonesian_for_tts(
+        "Saya tidak yakin dengan obat Zyloprax-900. Kategori BMI dan IMT bukan diagnosis."
+    )
+    assert "Zyloprax sembilan ratus" in drug_code
+    assert "be em i" in drug_code
+    assert "i em te" in drug_code
+
+
+def test_f5_indonesian_defaults_and_short_chunk_speed_prevent_rushed_or_clipped_speech():
+    from baymax.tts import (
+        DEFAULT_ID_F5_NFE,
+        DEFAULT_ID_F5_SEED,
+        DEFAULT_ID_F5_SPEED,
+        _compute_f5_batch_speed,
+    )
+
+    assert DEFAULT_ID_F5_NFE >= 32
+    assert DEFAULT_ID_F5_SPEED == 0.95
+    assert isinstance(DEFAULT_ID_F5_SEED, int)
+
+    short_speed = _compute_f5_batch_speed(
+        "Halo. Saya adalah Baymax, pendamping kesehatan virtual Anda.",
+        DEFAULT_ID_F5_SPEED,
+    )
+    long_speed = _compute_f5_batch_speed(
+        "Demam ringan dan badan lemas sering merupakan respons alami tubuh terhadap infeksi ringan. "
+        "Anda dapat beristirahat cukup, minum air putih, dan berkonsultasi dengan dokter jika keluhan berlanjut.",
+        DEFAULT_ID_F5_SPEED,
+    )
+    # Short chunks get extra frame headroom to prevent clipped endings; long chunks stay at base_speed (0.95) to avoid ref_text echo.
+    assert 0.78 <= short_speed <= 0.86
+    assert long_speed == DEFAULT_ID_F5_SPEED
+

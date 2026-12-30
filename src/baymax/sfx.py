@@ -50,23 +50,19 @@ def _synthesize_float_samples(name: str, sr: int = SAMPLE_RATE) -> list[float]:
     rng = random.Random(f"baymax-foley-{name}")
 
     if name == "vinyl_rub":
-        # Design Bible Section 4C: soft PVC/balloon rub, low-pass < 3.5 kHz, ~ -22 dBFS
-        dur = 0.42
+        # Clean, ultra-gentle warm two-note organic swell (zero harsh static noise), ~ -25 dBFS
+        dur = 0.28
         n = int(sr * dur)
         raw: list[float] = []
         phase = 0.0
         for i in range(n):
-            t = i / sr
             u = i / max(1, n - 1)
-            # Soft two-hump vinyl contact envelope
-            env = math.sin(math.pi * u) ** 1.6 * (0.75 + 0.25 * math.sin(2.0 * math.pi * 5.2 * t))
-            freq = 310.0 + 115.0 * math.sin(math.pi * u)
+            env = math.sin(math.pi * u) ** 1.5
+            freq = 293.66 + 76.33 * (0.5 - 0.5 * math.cos(math.pi * u))
             phase += 2.0 * math.pi * freq / sr
-            rub_tone = 0.35 * math.sin(phase) + 0.14 * math.sin(2.0 * phase)
-            friction = 0.65 * rng.uniform(-1.0, 1.0)
-            raw.append((rub_tone + friction) * env)
-        filtered = _one_pole_lowpass(_one_pole_lowpass(raw, 2800.0, sr), 3200.0, sr)
-        return _normalize_rms_dbfs(filtered, -22.0)
+            tone = 0.84 * math.sin(phase) + 0.16 * math.sin(2.0 * phase)
+            raw.append(tone * env)
+        return _normalize_rms_dbfs(raw, -25.0)
 
     if name == "scan_chime":
         # Design Bible Section 4C: warm 3-note ascending medical sine/bell + soft low hum
@@ -113,18 +109,22 @@ def _synthesize_float_samples(name: str, sr: int = SAMPLE_RATE) -> list[float]:
         return _normalize_rms_dbfs(raw, -18.0)
 
     if name == "air_release":
-        # Design Bible Section 4C: gentle pneumatic air hiss 0.8-1.2s with smooth fade-out
-        dur = 1.00
+        # Gentle warm descending deactivation sigh 0.88s with smooth fade-out (zero white-noise hiss)
+        dur = 0.88
         n = int(sr * dur)
         raw = []
+        phase = 0.0
         for i in range(n):
             t = i / sr
-            rise = min(1.0, t / 0.06)
-            fall = math.exp(-max(0.0, t - 0.06) * 3.1) * (1.0 - (t / dur) ** 4)
+            u = i / max(1, n - 1)
+            rise = min(1.0, t / 0.08)
+            fall = math.exp(-max(0.0, t - 0.08) * 2.8) * (1.0 - u**4)
             env = max(0.0, rise * fall)
-            raw.append(rng.uniform(-1.0, 1.0) * env)
-        filtered = _one_pole_lowpass(_one_pole_lowpass(raw, 3600.0, sr), 4000.0, sr)
-        return _normalize_rms_dbfs(filtered, -20.0)
+            freq = 311.13 - 155.56 * u
+            phase += 2.0 * math.pi * freq / sr
+            tone = 0.86 * math.sin(phase) + 0.14 * math.sin(2.0 * phase)
+            raw.append(tone * env)
+        return _normalize_rms_dbfs(raw, -28.0)
 
     raise ValueError(f"Unknown Foley SFX name: {name!r}")
 
@@ -170,8 +170,16 @@ def _default_play_samples(samples: list[float], sample_rate: int) -> None:
     except ImportError:
         return
     try:
-        arr = np.asarray(samples, dtype=np.float32)
-        sd.play(arr, samplerate=sample_rate, blocking=False)
+        arr = np.asarray(samples, dtype=np.float32).copy()
+        if arr.size == 0:
+            return
+        fade = min(int(sample_rate * 0.006), arr.size // 4)
+        if fade > 1:
+            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            arr[:fade] *= ramp
+            arr[-fade:] *= ramp[::-1]
+        with sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32") as stream:
+            stream.write(arr.reshape(-1, 1))
     except Exception:
         return
 

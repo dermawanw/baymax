@@ -117,6 +117,58 @@ _ID_HINTS = frozenset(
         "sistem",
         "sudah",
         "ya",
+        "halo",
+        "hai",
+        "selamat",
+        "pagi",
+        "siang",
+        "sore",
+        "malam",
+        "terima",
+        "kasih",
+        "atas",
+        "informasi",
+        "informasinya",
+        "baik",
+        "bagaimana",
+        "mengapa",
+        "kenapa",
+        "apa",
+        "apakah",
+        "kapan",
+        "hitung",
+        "catat",
+        "perbarui",
+        "riwayat",
+        "buka",
+        "tampilkan",
+        "coba",
+        "demam",
+        "batuk",
+        "pusing",
+        "obat",
+        "dokter",
+        "apoteker",
+        "klinik",
+        "rumah",
+        "kompres",
+        "minum",
+        "istirahat",
+        "tidur",
+        "dehidrasi",
+        "cemas",
+        "stres",
+        "bahu",
+        "lutut",
+        "tenggorokan",
+        "tuju",
+        "tujuh",
+        "enam",
+        "lima",
+        "empat",
+        "tiga",
+        "dua",
+        "satu",
     }
 )
 
@@ -170,6 +222,22 @@ _EN_HINTS = frozenset(
         "level",
         "nine",
         "ten",
+        "hello",
+        "hi",
+        "morning",
+        "thanks",
+        "thank",
+        "calculate",
+        "log",
+        "update",
+        "show",
+        "check",
+        "headache",
+        "fever",
+        "cough",
+        "doctor",
+        "medicine",
+        "helth",
     }
 )
 
@@ -215,9 +283,10 @@ _EMERGENCY_SYMPTOM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "stroke_signs",
         re.compile(
-            r"\b(?:face\s+drooping|slurred\s+speech|arm\s+weakness|sudden\s+numbness|"
-            r"signs?\s+of\s+(?:a\s+)?stroke|\bstroke\b|"
-            r"wajah\s+mencong|bicara\s+pelo|lumpuh\s+sebelah|mati\s+rasa\s+mendadak|gejala\s+stroke)\b"
+            r"\b(?:face(?:\s+\w+){0,2}\s+drooping|slurred\s+speech|speech(?:\s+\w+){0,2}\s+slurred|"
+            r"arm\s+weakness|sudden\s+numbness|signs?\s+of\s+(?:a\s+)?stroke|\bstroke\b|"
+            r"wajah(?:\s+\w+){0,3}\s+mencong|bicara(?:nya)?\s+pelo|"
+            r"lumpuh\s+sebelah|mati\s+rasa\s+mendadak|gejala\s+stroke)\b"
         ),
     ),
 )
@@ -237,15 +306,17 @@ _HIGH_PAIN_SCORE_RE = re.compile(
 )
 _BARE_HIGH_PAIN_RE = re.compile(r"^\s*(?:9|10|nine|ten|sembilan|sepuluh)\s*[.!?]?\s*$")
 
-# Exit confirmation (exact canon care satisfaction)
+# Exit confirmation (canon care satisfaction or combined satisfaction + shutdown; always negation-guarded)
 _EXIT_CONFIRMED_EN_RE = re.compile(
-    r"\b(?:i\s+am|i'm|im)\s+(?:very\s+)?satisfied\s+with\s+my\s+care\b|"
-    r"\bsatisfied\s+with\s+my\s+care\b"
+    r"\bsatisfied\s+with\s+my\s+care\b|"
+    r"\bsatisfied(?:\s+(?:and|now|so))?[,\s]+(?:please\s+)?(?:shut\s*down|turn\s+off|deactivate|stop|exit|quit)\b"
 )
 _EXIT_CONFIRMED_ID_RE = re.compile(
-    r"\bsaya\s+(?:sudah\s+|sangat\s+)?puas\s+dengan\s+perawatan\s+(?:saya|anda|ini)\b|"
-    r"\bpuas\s+dengan\s+perawatan\s+(?:saya|anda)\b"
+    r"\bpuas\s+dengan\s+perawatan\s+(?:saya|anda|ini)\b|"
+    r"\bpuas(?:\s+(?:dan|lalu|sekarang))?[,\s]+(?:silakan\s+|tolong\s+)?(?:matikan|nonaktifkan|tutup|keluar|berhenti)\b"
 )
+_POST_LOCK_SATISFIED_EN_RE = re.compile(r"\bsatisfied\b")
+_POST_LOCK_SATISFIED_ID_RE = re.compile(r"\bpuas\b")
 
 # Deactivation / exit attempt without satisfaction phrase
 _EXIT_REQUEST_RE = re.compile(
@@ -341,6 +412,7 @@ def classify_user_utterance(
     text: str,
     *,
     awaiting_pain_scale: bool = False,
+    awaiting_exit_confirmation: bool = False,
     default_language: str = "en",
 ) -> RouteDecision:
     """Deterministic pre-LLM router enforcing Design Bible safety & canon dialog protocols."""
@@ -366,7 +438,10 @@ def classify_user_utterance(
         return _emergency_decision(lang, "pain_score_9_10")
 
     # 2. Voice Exit Protocol (confirmed deactivation vs locked refusal)
-    if _EXIT_CONFIRMED_ID_RE.search(lowered):
+    exit_id_ok = _has_unnegated_match(_EXIT_CONFIRMED_ID_RE, lowered) or (
+        awaiting_exit_confirmation and _has_unnegated_match(_POST_LOCK_SATISFIED_ID_RE, lowered)
+    )
+    if exit_id_ok:
         return RouteDecision(
             kind=RouteKind.EXIT_CONFIRMED,
             bypass_llm=True,
@@ -378,7 +453,10 @@ def classify_user_utterance(
             should_deactivate=True,
             reason="exit_confirmed",
         )
-    if _EXIT_CONFIRMED_EN_RE.search(lowered):
+    exit_en_ok = _has_unnegated_match(_EXIT_CONFIRMED_EN_RE, lowered) or (
+        awaiting_exit_confirmation and _has_unnegated_match(_POST_LOCK_SATISFIED_EN_RE, lowered)
+    )
+    if exit_en_ok:
         return RouteDecision(
             kind=RouteKind.EXIT_CONFIRMED,
             bypass_llm=True,

@@ -11,7 +11,7 @@ from typing import Any
 from baymax.brain import SYSTEM_PROMPT, ToolResultWithImages, run_turn
 from baymax.bridge import BridgeEvent, StateBridge
 from baymax.rag import MedicalRAG
-from baymax.router import RouteKind, classify_user_utterance
+from baymax.router import RouteKind, classify_user_utterance, detect_utterance_language
 from baymax.state import (
     BaymaxState,
     OverlayController,
@@ -89,6 +89,8 @@ class BaymaxSession:
         self._busy_lock = threading.Lock()
         self._busy = False
         self._awaiting_pain_scale = False
+        self._awaiting_exit_confirmation = False
+        self._last_language = "en"
 
     def _publish_bridge(
         self,
@@ -177,8 +179,12 @@ class BaymaxSession:
     ) -> TurnOutcome:
         if self.use_router and not images:
             decision = classify_user_utterance(
-                user_text, awaiting_pain_scale=self._awaiting_pain_scale
+                user_text,
+                awaiting_pain_scale=self._awaiting_pain_scale,
+                awaiting_exit_confirmation=self._awaiting_exit_confirmation,
             )
+            if decision.language in {"en", "id"}:
+                self._last_language = decision.language
             if decision.bypass_llm:
                 return self._execute_routed_decision(
                     user_text,
@@ -188,7 +194,30 @@ class BaymaxSession:
                     keep_open=keep_open,
                 )
 
+        turn_lang = detect_utterance_language(user_text, default=self._last_language)
+        self._last_language = turn_lang
+        was_awaiting_pain = self._awaiting_pain_scale
         self._awaiting_pain_scale = False
+        self._awaiting_exit_confirmation = False
+        if turn_lang == "id":
+            lang_directive = (
+                "ACTIVE RESPONSE LANGUAGE: Bahasa Indonesia ONLY (formal Saya/Anda). "
+                "Even if tool schemas or tool JSON results are in English, your final spoken reply MUST be written strictly in Bahasa Indonesia."
+            )
+        else:
+            lang_directive = (
+                "ACTIVE RESPONSE LANGUAGE: English ONLY (zero contractions). "
+                "Your final spoken reply MUST be written strictly in English."
+            )
+        effective_system_prompt = f"{self.system_prompt}\n\n{lang_directive}"
+        if was_awaiting_pain:
+            effective_system_prompt = (
+                f"{effective_system_prompt}\n\n"
+                "PAIN SCALE FOLLOW-UP: You just asked the user to rate their pain from 1 to 10. "
+                "If the user replies with a numeric pain rating (1 to 8), you MUST immediately call "
+                "log_health_note(note=<brief symptom from the prior turn>, pain_scale=<number>) "
+                "before replying. Do not merely promise to log it; invoke log_health_note now."
+            )
         active_screen: list[dict[str, object] | None] = [None]
         active_gesture: list[str | None] = [None]
         pending_action: list[str | None] = [None]
@@ -319,7 +348,7 @@ class BaymaxSession:
             screen = extract_chest_screen_from_tool_result(fn_name, result)
             refreshed_logs = None
             if (
-                fn_name in {"log_health_note", "update_health_note"}
+                fn_name in {"log_health_note", "update_health_note", "delete_health_note"}
                 and self.controller is not None
                 and self.controller.health_panel_open
             ):
@@ -360,7 +389,7 @@ class BaymaxSession:
 
         turn_kwargs: dict[str, Any] = {
             "images": images,
-            "system_prompt": self.system_prompt,
+            "system_prompt": effective_system_prompt,
             "on_tool_call": _on_tool_call if self.controller is not None else None,
             "on_tool_result": _on_tool_result if self.controller is not None else None,
         }
@@ -472,6 +501,7 @@ class BaymaxSession:
                 time.sleep(self.transition_dwell_s)
 
         self._awaiting_pain_scale = decision.kind is RouteKind.PAIN_TRIGGER
+        self._awaiting_exit_confirmation = decision.kind is RouteKind.EXIT_LOCKED
         gesture = "comfort" if decision.kind is RouteKind.EMERGENCY else "curious"
         if decision.kind is RouteKind.EXIT_LOCKED:
             gesture = "calm"

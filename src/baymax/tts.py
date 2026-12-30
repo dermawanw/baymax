@@ -21,8 +21,9 @@ DEFAULT_ID_SENTENCE_PAUSE_S = 0.35
 DEFAULT_ID_F5_REPO = "Eempostor/F5-TTS-INDO-FINETUNE-V2"
 DEFAULT_ID_F5_CKPT = "f5_tts_indo_v2.pt"
 DEFAULT_ID_F5_VOCAB = "vocab.txt"
-DEFAULT_ID_F5_NFE = 24
+DEFAULT_ID_F5_NFE = 32
 DEFAULT_ID_F5_SPEED = 0.95
+DEFAULT_ID_F5_SEED = 42
 DEFAULT_ID_SLICE_START_S = 22.35
 DEFAULT_ID_SLICE_END_S = 31.55
 DEFAULT_ID_REF_TEXT = (
@@ -108,6 +109,27 @@ def _spell_decimal_id(int_part: str, frac_part: str) -> str:
     return f"{whole} koma {frac}"
 
 
+def _spell_number_or_decimal_id(token: str) -> str:
+    if "," in token:
+        whole, frac = token.split(",", 1)
+        return _spell_decimal_id(whole, frac)
+    if "." in token:
+        whole, frac = token.split(".", 1)
+        return _spell_decimal_id(whole, frac)
+    return number_to_indonesian_words(int(token))
+
+
+_ID_ACRONYM_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bBMI\b"), "be em i"),
+    (re.compile(r"\bIMT\b"), "i em te"),
+    (re.compile(r"\bIGD\b"), "instalasi gawat darurat"),
+    (re.compile(r"\bUGD\b"), "unit gawat darurat"),
+    (re.compile(r"\bWHO\b"), "we ha o"),
+    (re.compile(r"\bOTC\b"), "obat bebas"),
+    (re.compile(r"\bBPJS\b"), "be pe je es"),
+)
+
+
 def _spell_date_id(day: int, month: int, year: int) -> str | None:
     if not (1 <= month <= 12 and 1 <= day <= 31):
         return None
@@ -163,8 +185,22 @@ def normalize_indonesian_for_tts(text: str) -> str:
         out,
     )
 
+    # Remove redundant acronym parenthetical after full Indonesian phrase (e.g. "Indeks Massa Tubuh (BMI)").
+    out = re.sub(
+        r"\b(Indeks Massa Tubuh)\s*\(\s*(?:BMI|IMT)\s*\)",
+        r"\1",
+        out,
+        flags=re.IGNORECASE,
+    )
+
     # 24-hour clock times (08:30, 14:00) before colon replacement.
     out = re.sub(r"\b(\d{1,2}):(\d{2})\b", _spell_time_id, out)
+
+    # Emergency hotlines (112/119) read digit-by-digit instead of fractions or hundreds.
+    out = re.sub(r"\b112\s*/\s*119\b", "satu satu dua atau satu satu sembilan", out)
+    out = re.sub(r"\b119\s*/\s*112\b", "satu satu sembilan atau satu satu dua", out)
+    out = re.sub(r"\b112\b", "satu satu dua", out)
+    out = re.sub(r"\b119\b", "satu satu sembilan", out)
 
     # Common health/clinical units before number expansion so durations stay accurate in F5-TTS.
     out = re.sub(r"\bkg\s*/\s*m(?:\^2|²)", "kilogram per meter persegi", out, flags=re.IGNORECASE)
@@ -175,10 +211,13 @@ def normalize_indonesian_for_tts(text: str) -> str:
     out = re.sub(r"(?<=\d)\s*mg\b", " miligram", out, flags=re.IGNORECASE)
     out = re.sub(r"(?<=\d)\s*ml\b", " mililiter", out, flags=re.IGNORECASE)
 
-    # Numeric ranges and fractions such as "1-10" or "3/10".
+    # Hyphenated alphanumeric codes (e.g. "Zyloprax-900") -> spaced so F5-TTS pronounces both cleanly.
+    out = re.sub(r"(?<=[A-Za-z])-(\d+)\b", r" \1", out)
+
+    # Numeric or decimal ranges such as "18,5 - 24,9" or "1-10" BEFORE single-decimal expansion.
     out = re.sub(
-        r"\b(\d+)\s*[-–]\s*(\d+)\b",
-        lambda m: f"{number_to_indonesian_words(int(m.group(1)))} sampai {number_to_indonesian_words(int(m.group(2)))}",
+        r"\b(\d+(?:[.,]\d+)?)\s*[-\u2013\u2014]\s*(\d+(?:[.,]\d+)?)\b",
+        lambda m: f"{_spell_number_or_decimal_id(m.group(1))} sampai {_spell_number_or_decimal_id(m.group(2))}",
         out,
     )
     out = re.sub(
@@ -201,10 +240,17 @@ def normalize_indonesian_for_tts(text: str) -> str:
         out,
     )
 
+    # Slash-separated words (e.g. "dokter/apoteker") -> natural spoken Indonesian "atau".
+    out = re.sub(r"\b([A-Za-z]{2,})\s*/\s*([A-Za-z]{2,})\b", r"\1 atau \2", out)
+
+    # Expand uppercase medical acronyms into crisp Indonesian phonetic syllables.
+    for pattern, spoken_form in _ID_ACRONYM_EXPANSIONS:
+        out = pattern.sub(spoken_form, out)
+
     # Replace colons/semicolons/parentheses with natural comma pauses for smoother F5-TTS prosody.
     out = out.replace(":", ",").replace(";", ",")
     out = re.sub(r"[()]", " ", out)
-    out = re.sub(r"\s+,", ",", out)
+    out = re.sub(r"\s+([.,!?])", r"\1", out)
     out = re.sub(r"\s+", " ", out).strip()
     return out
 
@@ -532,6 +578,17 @@ def _batch_f5_sentences(text: str, *, max_chars: int = 190, min_chars: int = 45)
     return batches
 
 
+def _compute_f5_batch_speed(text: str, base_speed: float = DEFAULT_ID_F5_SPEED) -> float:
+    """Keep long chunks at base_speed (avoiding ref_text echo) while giving short chunks extra room."""
+    base = float(base_speed)
+    n = len((text or "").strip())
+    if n >= 120:
+        return round(base, 3)
+    min_speed = max(0.76, base - 0.16)
+    ratio = max(0.0, min(1.0, (n - 40) / 80.0))
+    return round(min_speed + (base - min_speed) * ratio, 3)
+
+
 class F5IndonesianBackend:
     """High-fidelity zero-shot Indonesian voice cloning via F5-TTS Indonesian V2 on CUDA."""
 
@@ -545,6 +602,7 @@ class F5IndonesianBackend:
         ref_text: str | None = None,
         nfe_step: int = DEFAULT_ID_F5_NFE,
         speed: float = DEFAULT_ID_F5_SPEED,
+        seed: int | None = DEFAULT_ID_F5_SEED,
         device: str | None = None,
     ) -> None:
         from huggingface_hub import hf_hub_download
@@ -556,6 +614,7 @@ class F5IndonesianBackend:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.nfe_step = int(nfe_step)
         self.speed = float(speed)
+        self.seed = seed
         self._lock = threading.Lock()
 
         ref_cache_path = Path(voice_path).with_name(f".{Path(voice_path).stem}_f5_ref.wav")
@@ -586,12 +645,17 @@ class F5IndonesianBackend:
         with self._lock:
             for idx, batch in enumerate(batches):
                 gen_chunk = batch if batch[-1] in ".!?" else f"{batch}."
+                batch_speed = _compute_f5_batch_speed(gen_chunk, self.speed)
                 wav_out, sr, _ = self._f5.infer(
                     ref_file=str(self.ref_wav_path),
                     ref_text=self.ref_text,
                     gen_text=gen_chunk,
                     nfe_step=self.nfe_step,
-                    speed=self.speed,
+                    speed=batch_speed,
+                    cfg_strength=2.0,
+                    sway_sampling_coef=-1.0,
+                    cross_fade_duration=0.15,
+                    seed=self.seed,
                 )
                 out_sr = int(sr)
                 if idx > 0:
@@ -771,9 +835,18 @@ class PiperOnnxBackend:
 
 
 def _default_play(audio_np: Any, sample_rate: int) -> None:
+    import numpy as np
     import sounddevice as sd
 
-    sd.play(audio_np, samplerate=sample_rate)
+    arr = np.asarray(audio_np, dtype=np.float32).reshape(-1).copy()
+    if arr.size == 0:
+        return
+    fade = min(int(sample_rate * 0.005), arr.size // 4)
+    if fade > 1:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        arr[:fade] *= ramp
+        arr[-fade:] *= ramp[::-1]
+    sd.play(arr, samplerate=sample_rate)
     sd.wait()
 
 

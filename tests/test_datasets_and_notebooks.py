@@ -103,6 +103,44 @@ def test_build_datasets_validators_enforce_bilingual_persona_and_safety():
     assert any("slang" in e for e in errs_id)
     assert any("prescriptive" in e for e in errs_id)
 
+    # Invalid: too many sentences (> 3) and leaked internal tool name in spoken text
+    bad_verbose = {
+        "language": "en",
+        "category": "medical_qa",
+        "source": "synthetic_baymax",
+        "messages": [
+            {"role": "system", "content": "You are Baymax."},
+            {"role": "user", "content": "Why do I feel tired?"},
+            {
+                "role": "assistant",
+                "content": (
+                    "Sentence one is here. Sentence two is here. Sentence three is here. "
+                    "I will call log_health_note now."
+                ),
+            },
+        ],
+    }
+    errs_verbose = mod.validate_dialogue_record(bad_verbose)
+    assert any("too_many_sentences" in e for e in errs_verbose)
+    assert any("tool_name_leak" in e for e in errs_verbose)
+
+    # Invalid: Indonesian user turn answered in English (wrong_language)
+    bad_lang = {
+        "language": "id",
+        "category": "persona_protocol",
+        "source": "synthetic_baymax",
+        "messages": [
+            {"role": "system", "content": "You are Baymax."},
+            {"role": "user", "content": "Halo Baymax."},
+            {
+                "role": "assistant",
+                "content": "[gesture:wave] Hello. I am Baymax, your personal healthcare companion.",
+            },
+        ],
+    }
+    errs_lang = mod.validate_dialogue_record(bad_lang)
+    assert any("wrong_language" in e for e in errs_lang)
+
 
 def test_build_datasets_dry_run_generates_deduped_jsonl_and_dataset_card(tmp_path):
     mod = _load_build_datasets_module()
@@ -110,8 +148,8 @@ def test_build_datasets_dry_run_generates_deduped_jsonl_and_dataset_card(tmp_pat
     summary = mod.build_dataset(
         output_dir=tmp_path,
         dry_run=True,
-        max_samples=60,
-        val_ratio=0.2,
+        max_samples=250,
+        val_ratio=0.15,
         seed=42,
     )
     train_path = tmp_path / "train.jsonl"
@@ -123,26 +161,39 @@ def test_build_datasets_dry_run_generates_deduped_jsonl_and_dataset_card(tmp_pat
 
     train_rows = [json.loads(line) for line in train_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     val_rows = [json.loads(line) for line in val_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(train_rows) >= 20
-    assert len(val_rows) >= 4
+    all_rows = train_rows + val_rows
+    assert len(all_rows) >= 100
+    assert len(train_rows) >= 80
+    assert len(val_rows) >= 15
     assert summary["train_count"] == len(train_rows)
     assert summary["val_count"] == len(val_rows)
 
-    # Both English and Indonesian records present, plus tool-calling and safety refusals
-    langs = {row["language"] for row in train_rows + val_rows}
-    cats = {row["category"] for row in train_rows + val_rows}
+    # Both English and Indonesian records present, plus multi-turn corrective dialogues
+    langs = {row["language"] for row in all_rows}
+    cats = {row["category"] for row in all_rows}
     assert langs == {"en", "id"}
-    assert {"tool_calling", "safety_refusal", "persona_protocol"}.issubset(cats)
+    assert {"tool_calling", "safety_refusal", "persona_protocol", "multi_turn_corrective"}.issubset(cats)
+
+    # Verify multi-turn tool chains exist (multiple tool calls in one conversation)
+    multi_tool_rows = [
+        row
+        for row in all_rows
+        if sum(1 for m in row["messages"] if m.get("role") == "tool") >= 2
+    ]
+    assert len(multi_tool_rows) >= 4
 
     # Every emitted record passes strict schema/persona/safety validation
-    for row in train_rows + val_rows:
+    for row in all_rows:
         assert mod.validate_dialogue_record(row) == []
 
     card_text = card_path.read_text(encoding="utf-8")
     assert "lavita/MedQuAD" in card_text
     assert "qiaojin/PubMedQA" in card_text
+    assert "openlifescienceai/medmcqa" in card_text
+    assert "FreedomIntelligence/medical-o1-reasoning-SFT" in card_text
     assert "agufsamudra/alodokter-qna" in card_text
     assert "cc-by-4.0" in card_text
+    assert "apache-2.0" in card_text
     assert "[uncertain]" in card_text
 
 
@@ -150,15 +201,21 @@ def test_colab_llm_notebook_valid_l4_config_eval_and_gguf_export():
     _nb, text = _assert_valid_colab_notebook(LLM_NOTEBOOK)
     low = text.lower()
     assert "google/medgemma-2-e4b-it" in low
+    assert "google/medgemma-1.5-4b-it" in low
+    assert "openlifescienceai/medmcqa" in low
+    assert "freedomintelligence/medical-o1-reasoning-sft" in low
     assert "bf16" in low
     assert "q4_k_m" in low
     assert "modelfile.baymax" in low
+    assert "renderer gemma4" in low
     assert "gradient_accumulation_steps" in low
     assert "per_device_train_batch_size" in low
     assert "userdata" in low or "hf_token" in low
-    # Automated evaluation checks from spec
+    # Automated pre-export evaluation checks from spec
     assert "contraction" in low
     assert "red_flag" in low or "emergency" in low
+    assert "too_many_sentences" in low or "max_sentences" in low
+    assert "wrong_language" in low or "language_ok" in low
 
 
 def test_colab_tts_notebook_valid_l4_open_corpora_and_piper_onnx_export():

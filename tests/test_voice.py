@@ -102,10 +102,12 @@ def test_voice_parse_args_camera_and_no_vision_flags():
     defaults = parse_args([])
     assert defaults.camera == 0
     assert defaults.no_vision is False
+    assert defaults.no_sfx is False
 
-    custom = parse_args(["--camera", "2", "--no-vision"])
+    custom = parse_args(["--camera", "2", "--no-vision", "--no-sfx"])
     assert custom.camera == 2
     assert custom.no_vision is True
+    assert custom.no_sfx is True
 
 
 def test_voice_system_prompt_acknowledges_vision_and_safety_boundary():

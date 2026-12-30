@@ -1,4 +1,5 @@
 import queue
+import re
 import threading
 import time
 import numpy as np
@@ -17,9 +18,33 @@ INITIAL_PROMPT = (
     "lima, enam, tujuh, delapan, sembilan, sepuluh. "
     "Minimize window, hide Baymax, step back, sembunyi dulu. "
     "Look at this, what do you see, can you see me, look again, coba lihat ini. "
-    "Kenapa penyebab ini terjadi, sakit kepala, pusing, demam, nyeri dada, sesak napas, pingsan, stroke, konsultasi dokter. "
-    "I am satisfied with my care. Saya puas dengan perawatan saya."
+    "Kenapa penyebab ini terjadi, sakit kepala, pusing, demam, nyeri dada, sesak napas, pingsan, stroke, konsultasi dokter."
 )
+
+_MIN_AUDIO_RMS = 0.003
+_MAX_NO_SPEECH_PROB = 0.55
+_MIN_AVG_LOGPROB = -1.05
+_MAX_COMPRESSION_RATIO = 2.4
+
+_PHANTOM_UTTERANCE_RE = re.compile(
+    r"^(?:"
+    r"(?:h+m+|m+h*|u+h+|u+m+|e+h+|a+h+|o+h+)|"
+    r"thank(?:s|\s+you)\s+for\s+watching|"
+    r"terima\s+kasih\s+(?:telah|sudah)\s+menonton|"
+    r"please\s+subscribe|subscribe|"
+    r"subtitles?\s+by.*|"
+    r"amara\.org"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _is_phantom_or_filler(text: str) -> bool:
+    normalized = re.sub(r"[^a-zA-Z0-9\s.]", "", (text or "").strip())
+    normalized = re.sub(r"\s+", " ", normalized).strip(" .").lower()
+    if not normalized:
+        return True
+    return bool(_PHANTOM_UTTERANCE_RE.match(normalized))
 
 
 class BaymaxSTT:
@@ -53,7 +78,8 @@ class BaymaxSTT:
         self,
         *,
         threshold: float = 0.5,
-        min_silence_ms: int = 1200,
+        min_speech_ms: int = 320,
+        min_silence_ms: int = 1400,
         max_speech_ms: int = 15000,
         start_timeout_ms: int = 8000,
         stop_event: threading.Event | None = None,
@@ -62,6 +88,7 @@ class BaymaxSTT:
         vad.reset()
         detector = SpeechEndpointDetector(
             threshold=threshold,
+            min_speech_ms=min_speech_ms,
             min_silence_ms=min_silence_ms,
             max_speech_ms=max_speech_ms,
             start_timeout_ms=start_timeout_ms,
@@ -119,12 +146,40 @@ class BaymaxSTT:
     def transcribe(self, audio: np.ndarray) -> str:
         if audio.size == 0:
             return ""
+        rms = float(np.sqrt(np.mean(np.square(audio.astype(np.float32, copy=False)))))
+        if rms < _MIN_AUDIO_RMS:
+            return ""
         segments, _ = self.model.transcribe(
             audio,
             language=self.language,
             initial_prompt=INITIAL_PROMPT,
+            condition_on_previous_text=False,
+            vad_filter=True,
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
         )
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        kept: list[str] = []
+        for seg in segments:
+            text = (getattr(seg, "text", "") or "").strip()
+            if not text:
+                continue
+            no_speech = float(getattr(seg, "no_speech_prob", 0.0))
+            avg_logprob = float(getattr(seg, "avg_logprob", 0.0))
+            comp_ratio = float(getattr(seg, "compression_ratio", 1.0))
+            if no_speech >= _MAX_NO_SPEECH_PROB:
+                continue
+            if avg_logprob <= _MIN_AVG_LOGPROB:
+                continue
+            if avg_logprob <= -0.85 and no_speech >= 0.35:
+                continue
+            if comp_ratio >= _MAX_COMPRESSION_RATIO:
+                continue
+            kept.append(text)
+
+        merged = " ".join(kept).strip()
+        if _is_phantom_or_filler(merged):
+            return ""
+        return merged
 
 
 if __name__ == "__main__":

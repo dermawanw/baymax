@@ -19,6 +19,8 @@ from baymax.router import RouteKind, classify_user_utterance
         ("Teman saya baru saja pingsan tidak sadarkan diri.", "id"),
         ("Ada perdarahan hebat yang tidak berhenti.", "id"),
         ("Wajahnya mencong dan bicara pelo seperti stroke.", "id"),
+        ("Tiba-tiba wajah saudara saya mencong dan bicaranya pelo.", "id"),
+        ("Her face is suddenly drooping and her speech is slurred.", "en"),
         ("Saya merasa ingin menyakiti diri sendiri.", "id"),
         ("Skala nyeri saya 10.", "id"),
         ("Nyeri sembilan dari sepuluh.", "id"),
@@ -167,3 +169,46 @@ def test_router_passes_through_educational_questions_and_tool_commands():
 def test_router_avoids_indonesian_medical_false_positives_on_exit_and_pain(text: str):
     decision = classify_user_utterance(text)
     assert decision.kind is RouteKind.PASS_THROUGH, f"False positive on {text!r}: {decision}"
+
+
+def test_detect_utterance_language_recognizes_indonesian_and_english_greetings_and_thanks():
+    from baymax.router import detect_utterance_language
+
+    assert detect_utterance_language("Halo Baymax.") == "id"
+    assert detect_utterance_language("Terima kasih atas informasinya.") == "id"
+    assert detect_utterance_language("Selamat pagi Baymax.") == "id"
+    assert detect_utterance_language("Hello Baymax.") == "en"
+    assert detect_utterance_language("Thank you, I will rest now.") == "en"
+
+
+def test_router_exit_confirmation_supports_natural_post_lock_and_combined_phrases():
+    # Combined satisfaction + shutdown works directly without requiring prior lock
+    combined_id = classify_user_utterance("Saya sudah puas dan matikan.")
+    assert combined_id.kind is RouteKind.EXIT_CONFIRMED
+    assert combined_id.should_deactivate is True
+    assert combined_id.language == "id"
+
+    combined_en = classify_user_utterance("I am satisfied, shut down now.")
+    assert combined_en.kind is RouteKind.EXIT_CONFIRMED
+    assert combined_en.should_deactivate is True
+    assert combined_en.language == "en"
+
+    # Short confirmation works immediately after an exit lock, NOT during casual chat
+    casual_id = classify_user_utterance("Saya sangat puas.", awaiting_exit_confirmation=False)
+    assert casual_id.kind is RouteKind.PASS_THROUGH
+
+    post_lock_id = classify_user_utterance("Saya sangat puas.", awaiting_exit_confirmation=True)
+    assert post_lock_id.kind is RouteKind.EXIT_CONFIRMED
+    assert post_lock_id.should_deactivate is True
+    assert post_lock_id.language == "id"
+
+    post_lock_en = classify_user_utterance("Yes, I am satisfied.", awaiting_exit_confirmation=True)
+    assert post_lock_en.kind is RouteKind.EXIT_CONFIRMED
+    assert post_lock_en.should_deactivate is True
+    assert post_lock_en.language == "en"
+
+    # Negated satisfaction NEVER deactivates
+    assert classify_user_utterance("I am not satisfied with my care.", awaiting_exit_confirmation=True).kind is RouteKind.PASS_THROUGH
+    assert classify_user_utterance("Saya tidak puas dengan perawatan saya.", awaiting_exit_confirmation=True).kind is RouteKind.PASS_THROUGH
+    assert classify_user_utterance("Saya belum puas.", awaiting_exit_confirmation=True).kind is RouteKind.PASS_THROUGH
+
